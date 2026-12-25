@@ -1,3 +1,13 @@
+## ARK 更新助手 v0.8.4 · 本地修改版（非上游发布）
+
+加入「自验证接管」，处理两类常见的 ARK-1109：Steam 验证后的 `166`/含 `128 FilesCorrupt`，以及没有验证但 Steam 自动开始更新时留下的锁定/已开始状态（16 / 1044 / 1046 / 1558 等）。
+
+- **先看有没有真正的进度**：`BytesDownloaded=0`、`BytesStaged=0`、没有 `downloading\2399830` 残留且游戏未运行，才会进入自检；有下载/暂存进度仍拒绝，只能让 Steam 完成。
+- **自校验**：助手按旧清单核对变更内容库的 SHA-1。发现不一致（汉化/MOD 改过）时先停在 blocked，显示文件数和大小；用户点「重建受损文件」后才删除这些文件，并把它们当缺失文件整份下载目标版本。其余文件照旧复用；缺失的 exe 也走同一流程。
+- **诊断可见**：ARK-1109 的提示与反馈草稿显示 StateFlags 位名分解、BytesDownloaded、BytesStaged。
+
+详见 [SELF-CHECK.md](SELF-CHECK.md)。验证：Node 24.24.0 下 193/193 测试通过、UI 测试通过；真实 Steam 环境的 166 接管仍待实测。本地 EXE 未签名。
+
 ## ARK 更新助手 v0.8.3 · 本地修改版（非上游发布）
 
 基于 v0.8.1 R2，只改性能。详见 [WRITE-PERFORMANCE.md](WRITE-PERFORMANCE.md)。

@@ -107,6 +107,38 @@ async function verifyUnchanged(g,plan,step,gate){
       {code:'ARK-4001',failedFile:path.win32.basename(f.name)});
   }
 }
+// The assistant's own read-only verification of the installed build. It is
+// only used for blocked Steam states that have no transfer progress. Files
+// that do not match the installed manifest are never used as old data again.
+async function auditInstalled(g, gate=async()=>{}, progress=()=>{}){
+  const {changed}=module.exports.targets(g);
+  const lists=[];
+  let total=0;
+  for(const d of changed){
+    const prev=load(g,d.id,d.old);
+    const files=prev.files.filter(f=>!(f.flags&64));
+    for(const f of files)total+=f.size;
+    lists.push({d,files});
+  }
+  const mismatch=[],missing=[];
+  let done=0;
+  progress(0,total);
+  for(const {d,files} of lists){
+    for(const f of files){
+      await gate();
+      const p=L.confined(g.root,f.filename);
+      let st;
+      try{ st=L.installPath(p); }
+      catch(e){ if(e.code==='ENOENT'){missing.push({d,f});continue;} throw e; }
+      if(st.size!==f.size){mismatch.push({d,f,actualSize:st.size});done+=f.size;progress(done,total);continue;}
+      const actual=await E.digest(p,async n=>{
+        done+=n;progress(done,total);await gate();
+      });
+      if(actual!==f.sha_content)mismatch.push({d,f});
+    }
+  }
+  return {changed,mismatch,missing,total};
+}
 function discover(g){
   const {build,changed}=module.exports.targets(g);
   if(BigInt(build)<BigInt(g.build) || (g.pending && g.target!==g.build && g.target!==build))throw problem(3301);
@@ -132,7 +164,9 @@ function discover(g){
       if(g.reconcile){
         const files=m.files.filter(f=>!(f.flags&64));
         if(files.reduce((n,f)=>n+f.size,0)!==d.size)throw problem(3301);
-        for(const f of files)audit.push({name:f.filename,hash:f.sha_content,size:f.size,d});
+        // In self-check takeover mode only the changed depots were verified.
+        // Leave untouched depots to Steam instead of hashing them twice.
+        if(!g.takeover)for(const f of files)audit.push({name:f.filename,hash:f.sha_content,size:f.size,d});
       }
       witnesses.push({d:{...d,target:d.old},targetHash:P.fingerprint(m),
         ownership:m.files.filter(f=>!(f.flags&64)).map(f=>f.filename.toLowerCase())});
@@ -299,4 +333,4 @@ async function download(g,jobs,step,gate,show,options={}){
     }
   }
 }
-module.exports={problem,verifyUnchanged,targets,discover,stable,snapshot,download,shutdown,command,authenticateBinary};
+module.exports={problem,verifyUnchanged,targets,discover,stable,snapshot,download,shutdown,command,authenticateBinary,auditInstalled};

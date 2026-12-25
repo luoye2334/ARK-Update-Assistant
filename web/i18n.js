@@ -677,7 +677,19 @@ const english = Object.freeze({
   "授权文件异常": "Invalid authorization file.",
   "语言": "Language",
   "跟随系统语言": "System default",
-  "无法保存语言设置，请检查本机目录权限。": "Could not save language. Check local folder permissions."
+  "无法保存语言设置，请检查本机目录权限。": "Could not save language. Check local folder permissions.",
+  "重建受损文件": "Rebuild damaged files",
+  "已核对本地文件，将重建受损或缺失文件数": "Local verification complete. Files to rebuild:",
+  "正在核对已安装文件与旧版清单（可能需要几分钟）…": "Checking installed files against the old manifest. This may take a few minutes…",
+  "正在删除已确认的受损文件并重新生成计划…": "Removing verified damaged files and rebuilding the plan…",
+  "请先退出游戏，再重建受损文件。": "Exit the game before rebuilding damaged files.",
+  "没有可重建的受损文件": "There are no damaged files to rebuild.",
+  "正在核对已安装文件…": "Checking installed files… ",
+  "发现": "Found ",
+  "个与旧版清单不一致的文件（": " files that differ from the old manifest (",
+  "MiB）。它们可能是汉化或 MOD 改过的；可点「重建受损文件」：删除这些文件并从目标版本整份重新下载，其余文件仍复用旧数据。": " MiB). They may have been changed by a translation patch or MOD. Select Rebuild damaged files to delete them and download complete target files; other files still reuse old data.",
+  "已核对本地文件：": "Local verification complete: ",
+  "个受损或缺失文件将整份重新下载，其余文件照旧复用。": " damaged or missing files will be downloaded in full; other files still reuse old data."
 });
 
 function translate(value, lang) {

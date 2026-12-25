@@ -1,5 +1,23 @@
 'use strict';
 const version = require('../package.json').version;
+// EAppState bits used by Steam's appmanifest StateFlags field.
+const flagBits = [
+  [1, 'Uninstalled'], [2, 'UpdateRequired'], [4, 'FullyInstalled'], [8, 'Encrypted'],
+  [16, 'Locked'], [32, 'FilesMissing'], [64, 'AppRunning'], [128, 'FilesCorrupt'],
+  [256, 'UpdateRunning'], [512, 'UpdatePaused'], [1024, 'UpdateStarted'],
+  [2048, 'Uninstalling'], [4096, 'BackupRunning'], [8192, 'Reconfiguring'],
+  [16384, 'Validating'], [32768, 'AddingFiles'], [65536, 'Preallocating'],
+  [131072, 'Downloading'], [262144, 'Staging'], [524288, 'Committing'],
+  [1048576, 'UpdateStopping'], [2097152, 'SteamBit2097152'], [4194304, 'SteamBit4194304'],
+];
+function describeFlags(flags) {
+  if (!Number.isFinite(flags) || flags < 0) return '';
+  const names = [];
+  let left = flags;
+  for (const [bit, name] of flagBits) if (flags & bit) { names.push(name); left &= ~bit; }
+  if (left) names.push('0x' + left.toString(16));
+  return names.join(' | ');
+}
 const stages = {
   scan: '检测安装',
   ready: '更新前检查',
@@ -64,4 +82,4 @@ function diagnostic(phase, e) {
     : raw === 'EBUSY' ? 'ARK-4002' : raw;
   return { stage: Object.hasOwn(stages, phase) ? stages[phase] : '其他', code };
 }
-module.exports = { version, codeOf, diagnostic };
+module.exports = { version, codeOf, diagnostic, describeFlags };

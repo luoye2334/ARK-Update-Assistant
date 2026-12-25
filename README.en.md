@@ -13,6 +13,17 @@ In the demo below, the assistant downloads **1.70 GiB** and writes **188 GiB** i
 > [!WARNING]
 > **Back up your saves first.** The assistant patches files in place without a complete rollback copy. Interruptions may require a Steam repair or a fresh download. We tested simulated downloads, patches and recovery in v0.8.1. A complete live patch has yet to be tested end to end.
 
+## Local v0.8.4 changes: self-check takeover
+
+The assistant no longer rejects solely from Steam's `StateFlags`. **When Steam has no actual download or staging progress** (`BytesDownloaded=0`, `BytesStaged=0`, no `downloading\2399830` leftovers):
+
+- **Post-verification 166 and other `FilesCorrupt` states:** the assistant verifies each changed depot's installed files against the old manifest itself. Files that do not match (usually changed by a localization patch or MOD) stop the scan with a count/size. After the user confirms **Rebuild damaged files**, only those files are deleted and rebuilt as missing files by downloading the complete target version; matching files still reuse old data. A missing `ArkAscended.exe` goes through the same rebuild path.
+- **Locked/update-started states without verification** (`16`, `1044`, `1046`, `1558`, etc.): when no transfer progress exists these enter the same local self-check. Progress still refuses takeover.
+- **States with staged/download progress are still refused** (`BytesStaged>0`, etc.). Steam has already touched the game files; let Steam finish.
+- **Readable diagnostics:** ARK-1109 now shows the `StateFlags` bit breakdown (for example `166 = UpdateRequired | FullyInstalled | FilesMissing | FilesCorrupt`), `BytesDownloaded` and `BytesStaged` in the message and feedback draft.
+
+See [self-check takeover notes](docs/SELF-CHECK.md) (Chinese). All 0.8.3 download-pipeline and write changes remain.
+
 ## Local v0.8.3 changes
 
 This version is based on v0.8.1 R2 with local performance changes only (not an upstream release):
@@ -102,8 +113,8 @@ You can also close ARK and use **Back up saves** without signing in. Each backup
 | `ARK-3301 / 3302 / 3304 / 3306` | Check the Steam session, local manifests and Downloads. Try independent downloads if the client cannot supply required data. |
 | `ARK-3303 / 3305` | Check for changed records, staged files or a Steam client that has not exited. Rescan once Steam has stopped writing. |
 | `ARK-3307 / 3308` | For 3307, leave Steam closed and switch to independent downloads for repair data. For 3308, verify the installation in Steam because the recovery plan no longer matches. |
-| `ARK-1109` · 54 or 566 | Close ARK and scan in client mode first. If still blocked, back up saves, check free space, then right-click ARK in Steam → Properties → Installed Files → Verify integrity of game files. Wait for repairs and rescan. Leave StateFlags intact. |
-| `ARK-1109` · 1044 or 1046 | Pause the ARK update in Steam and wait for disk activity to finish. For 1556 or 1558 in independent mode, keep the update paused and exit Steam completely. Let Steam finish if files have already been staged. |
+| `ARK-1109` · 166 or other flags containing 128 | Close ARK, make sure Steam is not downloading or staging (`BytesDownloaded` and `BytesStaged` are both 0), then rescan. v0.8.4 verifies old files itself: when mismatches are found, select **Rebuild damaged files** to delete only those files and download the full target files (reapply any localization patch). If data is already staged, let Steam finish. |
+| `ARK-1109` · 54 / 566 / 1044 / 1046 / 1558 | Close ARK and rescan in client mode. v0.8.4 self-checks and takes over when `BytesDownloaded` and `BytesStaged` are both 0 with no downloading leftovers. If still blocked, staged/download progress or a running Steam is usually the cause; let Steam finish when progress exists. Leave StateFlags intact. |
 | `ARK-1002` or `ARK-4001` | If ArkAscended.exe is missing or an original file fails verification, open **Check installation**. Check free space and quarantine history, then verify files in Steam. This can start a download. Avoid replacing the executable. |
 | Sign-in timeout or `NET_ACCESS` | Check mobile approval, network or firewall rules as indicated. You can sign in to desktop Steam and switch to client mode. A successful network test cannot guarantee sign-in. |
 | Slow client downloads | Outstanding chunks count requests submitted to Steam and awaiting verification. Check Steam region and bandwidth settings. During downloads you can cancel, wait for the task to stop, switch to independent mode and exit Steam. Never interrupt writes. |
@@ -135,7 +146,7 @@ Keep sign-in QR codes, verification codes, tokens, console links, saves, full co
 
 ## Technical reference
 
-[Write protection and manifest checks (Chinese)](docs/HARDENING.md) · [File changes and recovery (Chinese)](docs/STRUCTURAL.md) · [v0.8.1 release notes](docs/RELEASE.md) · [Local write performance changes (Chinese, not upstream)](docs/WRITE-PERFORMANCE.md)
+[Write protection and manifest checks (Chinese)](docs/HARDENING.md) · [File changes and recovery (Chinese)](docs/STRUCTURAL.md) · [Release notes](docs/RELEASE.md) · [Local write performance changes (Chinese, not upstream)](docs/WRITE-PERFORMANCE.md) · [Self-check takeover (v0.8.4, Chinese, not upstream)](docs/SELF-CHECK.md)
 
 <details>
 <summary>Disk space, file handling and local data</summary>

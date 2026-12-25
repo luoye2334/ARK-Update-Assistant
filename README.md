@@ -13,6 +13,17 @@ Steam 显示只需下载几 GB，游戏盘却要腾出上百 GB？大型资源�
 > [!WARNING]
 > **先备份存档。** 原地写入没有完整的游戏回滚副本。断电或强制退出可能需要用 Steam 修复或重新下载。v0.8.1 通过了模拟补丁与中断恢复测试，尚未用完整的线上补丁验证从下载到写入的全过程。
 
+## v0.8.4 本地更新内容：自验证接管
+
+不再只凭 Steam 的 `StateFlags` 直接拒绝。**当 Steam 没有实际下载/暂存进度**（`BytesDownloaded=0`、`BytesStaged=0`、没有 `downloading\2399830` 残留）时：
+
+- **验证后 166 等含 `FilesCorrupt` 的状态**：助手自己按旧版清单逐个核对变更内容库的文件 SHA-1；发现与旧清单不一致的文件（常见于汉化、MOD 改动）时，先停下并显示数量/大小。用户点「**重建受损文件**」确认后，只删除这些文件，并把它们作为缺失文件整份下载目标版本；没被改动的文件照旧复用省空间。缺失的 `ArkAscended.exe` 也按同样流程纳入重建。
+- **没有验证也会出现的锁定/更新已启动状态**（如 `16`、`1044`、`1046`、`1558` 等）：只要没有下载/暂存进度，也走同一套本地自检；有进度时仍拒绝。
+- **有暂存或下载进度时仍然拒绝**（`BytesStaged>0` 等）：Steam 已经动过游戏目录，只能让 Steam 完成，助手不能安全接管。
+- **诊断可读**：ARK-1109 的界面提示和反馈草稿现在会显示 `StateFlags` 的位名分解（例如 `166 = UpdateRequired | FullyInstalled | FilesMissing | FilesCorrupt`）、`BytesDownloaded`、`BytesStaged`。
+
+详见 [自验证接管说明](docs/SELF-CHECK.md)。0.8.3 的下载流水线与写入优化全部保留。
+
 ## v0.8.3 本地更新内容
 
 本版本基于 v0.8.1 R2 修改（非上游发布，只改性能，不改功能）：
@@ -126,8 +137,8 @@ Get-FileHash .\ARK-Update-Assistant-v0.8.1-win-x64.zip -Algorithm SHA256
 | `ARK-3301 / 3302 / 3304 / 3306` | 核对 Steam 登录、版本缓存和下载页。客户端无法取得清单或数据时，可切换独立下载。 |
 | `ARK-3303 / 3305` | 安装记录变化、已暂存文件或 Steam 未退出。先确认 Steam 没在写入，再重新检测。 |
 | `ARK-3307 / 3308` | 3307 请保持 Steam 关闭，切换独立下载补齐修复块。3308 表示恢复计划不匹配，请用 Steam 验证文件。 |
-| `ARK-1109` · 54 或 566 | 先退出游戏，用客户端模式重新检测。若仍被拦截，请备份存档、确认有剩余空间，在 Steam 库右键 ARK → 属性 → 已安装文件 → 验证游戏文件的完整性。等修复结束再检测。不要手改 StateFlags。 |
-| `ARK-1109` · 1044 或 1046 | 先暂停 Steam 里的 ARK 更新，等磁盘操作结束再检测。1556 或 1558 使用独立下载时请保持暂停并彻底退出 Steam。已暂存文件时请由 Steam 完成更新。 |
+| `ARK-1109` · 166 或其他含 128 的 StateFlags | 先退出游戏，确认 Steam 没有在下载或暂存（`BytesDownloaded`、`BytesStaged` 都为 0）后重新检测。0.8.4 会自己校验旧文件：有不一致时点「重建受损文件」，确认后删除这些文件并整份下载目标版本（汉化需重打）。若已有暂存数据，请让 Steam 完成。 |
+| `ARK-1109` · 54 / 566 / 1044 / 1046 / 1558 | 先退出游戏，用客户端模式重新检测。0.8.4 在 `BytesDownloaded`、`BytesStaged` 都为 0 且没有 downloading 残留时会自检并接管；若仍被拦截，通常是有暂存/下载进度或 Steam 未退出，有进度时请由 Steam 完成。不要手改 StateFlags。 |
 | `ARK-1002` 或 `ARK-4001` | 如果缺少 ArkAscended.exe 或原文件校验失败，点「如何检查安装」。检查磁盘空间和隔离记录，再用 Steam 验证。不要替换主程序，验证可能触发额外下载。 |
 | 登录超时或 `NET_ACCESS` | 按提示检查手机确认、网络或防火墙规则。可登录桌面 Steam 并切回客户端模式。网络检测通过也不能保证登录成功。 |
 | 客户端下载慢 | 等待返回的块数是助手已提交且尚未校验完成的请求数。检查 Steam 下载地区和限速。若持续缓慢，可在下载阶段取消，等待任务停止，再切换独立下载并退出 Steam。不要中断写入。 |
@@ -155,7 +166,7 @@ Get-FileHash .\ARK-Update-Assistant-v0.8.1-win-x64.zip -Algorithm SHA256
 
 ## 技术资料
 
-[文件写入保护与清单校验（v0.7.0 引入）](docs/HARDENING.md) · [文件变更与中断恢复](docs/STRUCTURAL.md) · [v0.8.1 更新说明](docs/RELEASE.md) · [本地写入性能修改（非上游）](docs/WRITE-PERFORMANCE.md)
+[文件写入保护与清单校验（v0.7.0 引入）](docs/HARDENING.md) · [文件变更与中断恢复](docs/STRUCTURAL.md) · [更新说明](docs/RELEASE.md) · [本地写入性能修改（非上游）](docs/WRITE-PERFORMANCE.md) · [自验证接管（v0.8.4，非上游）](docs/SELF-CHECK.md)
 
 <details>
 <summary>空间计算、文件处理和本机数据位置</summary>

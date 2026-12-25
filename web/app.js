@@ -451,7 +451,7 @@ function feedback(experience = false) {
   const count = n=>Number.isSafeInteger(n)?n:'—';
   const summary = sharing ? tr('助手版本')+'  '+version : [
     tr('助手版本')+'  '+version, tr('发生阶段')+'  '+stage, tr('错误代码')+'  '+code,
-    ...(code==='ARK-1109'?['StateFlags  '+count(actual.install?.flags)]:[]),
+    ...(code==='ARK-1109'?[actual.stateInfo?.flags===actual.install?.flags?actual.stateInfo.text:('StateFlags  '+count(actual.install?.flags))]:[]),
     'Windows x64',tr('游戏库数量')+'  '+count(actual.prep?.libraries),
     tr('跳过异常库')+'  '+count(actual.prep?.skipped),
     tr('已安装内容库')+'  '+count(actual.install?.depots?.length),
@@ -530,6 +530,7 @@ function showBackup(review) {
     if (!sim && actual.mode!=='legacy') {
       const {install,totals,recovery}=actual;
       if(actual.reconcile)note(tr('Steam 标记缺失，助手将核验所有内容库并补齐可恢复的文件。待补文件数')+' '+actual.reconcile.missing);
+      if(actual.rebuilt)note(tr('已核对本地文件，将重建受损或缺失文件数')+' '+actual.rebuilt.count);
       if(actual.localSource)note('旧版清单取自 Steam 本机缓存，目标清单已在线核对。');
       note([tr(recovery?'继续未完成的更新':actual.mode==='client'?'Steam 客户端下载':'在线规划'),install.build+' → '+install.target].join(' · '));
       note([tr('网络下载')+' '+bytes(totals.download),tr('建议预留空间')+' '+bytes(totals.needed)].join('  ·  '));
@@ -799,7 +800,7 @@ function paint(s) {
   text('title', redirect ? '不支持重定向安装路径' :
     s.paused ? '下载已暂停' : s.recovery && p === 'ready' ? '继续未完成的更新' : titles[p]);
   text('message', s.diagnostic?.code==='ARK-1099'?'无法完成扫描，请重新检测或选择游戏目录。仍然失败时，请在反馈中补充操作步骤。':
-    s.diagnostic?.code==='ARK-1109' ? tr(s.message)+' · StateFlags '+(g?.flags??'—') : s.message);
+    s.diagnostic?.code==='ARK-1109' ? tr(s.message)+' · '+(s.stateInfo?.flags===g?.flags?s.stateInfo.text:'StateFlags '+(g?.flags??'—')) : s.message);
   text('version', g ? tr('版本') + ' ' + tr(g.build) + (g.build !== g.target ? ' → ' + tr(g.target) : '') : '版本未知');
   text(
     'steam',
@@ -862,6 +863,9 @@ function paint(s) {
     bind('alt','',null);
   } else if (p === 'online') {
     bind('main', '登录并检查更新', authorize);
+    bind('alt', '重新检测', () => send('scan'));
+  } else if (p === 'blocked' && s.rebuild && !s.busy) {
+    bind('main', '重建受损文件', () => send('rebuild-damaged'));
     bind('alt', '重新检测', () => send('scan'));
   } else if (p === 'ready') {
     if(s.mode==='client')bind('main',s.recovery?'恢复更新':'准备更新',()=>send('start'));

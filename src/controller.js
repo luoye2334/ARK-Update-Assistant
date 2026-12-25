@@ -10,7 +10,7 @@ const scratch = require('./stash');
 const layout = require('./layout');
 const desktop=require('./desktop'), recovery=require('./recovery');
 const online = require('./online');
-const { version, diagnostic } = require('./diagnostics');
+const { version, diagnostic, describeFlags } = require('./diagnostics');
 const network = require('./network');
 const backups = require('./backup');
 const health = require('./mod-health');
@@ -58,7 +58,8 @@ function create(profile = require('./profile').profile(), locale = windowsLangua
     log('网络设置已保存 · ' + s.network.label);
   }
   refreshRoute();
-  let g, plan, ctx, inspection, selected, preview;
+let g, plan, ctx, inspection, selected, preview;
+let takeover = false, pendingRebuild = null;
   const api = { state: s, action, configure, syncMetrics };
   let nextRead=0;
   function syncMetrics() {
@@ -174,8 +175,9 @@ function create(profile = require('./profile').profile(), locale = windowsLangua
     s.qr = null;
     s.authorized = false;
   }
-  async function scan(reuseStatus = false) {
+  async function scan(reuseStatus = false, keepTakeover = false) {
     reset();
+    if (!keepTakeover) { takeover = false; pendingRebuild = null; delete s.rebuild; delete s.rebuilt; }
     preview = null;
     s.history = null;
     s.alert = '';
@@ -228,20 +230,58 @@ function create(profile = require('./profile').profile(), locale = windowsLangua
       free: g.free,
       depots: g.depots.map((d) => ({ ...d })),
     };
+    s.stateInfo = {
+      text: 'StateFlags ' + g.flags + ' (' + describeFlags(g.flags) + ')' +
+        ' · BytesDownloaded ' + (g.downloadedBytes || 0) + ' · BytesStaged ' + (g.stagedBytes || 0),
+      flags: g.flags,
+      downloaded: g.downloadedBytes || 0,
+      staged: g.stagedBytes || 0,
+      emptyTransfer: g.emptyTransfer === true,
+    };
     L.installPath(g.root, true);
     s.gameRoot = g.root;
     if (s.mode==='client') {
-      g.reconcile=[54,566].includes(g.flags) && g.emptyTransfer===true && !s.steam.game;
-      online.eligible(g,false,g.reconcile);
+      if(takeover){
+        g.reconcile=true; g.takeover=true;
+        online.eligible(g,false,true,true);
+      }else{
+        g.reconcile=[54,566].includes(g.flags) && g.emptyTransfer===true && !s.steam.game;
+        let allowed=true;
+        try{ online.eligible(g,false,g.reconcile); }
+        catch(e){
+          if(e.code!=='ARK-1109' || !online.takeoverEligible(g) || s.steam.game)throw e;
+          allowed=false;
+        }
+        if(!allowed){
+          desktop.stable(g);
+          phase('scan','正在核对已安装文件与旧版清单（可能需要几分钟）…');
+          const audit=await desktop.auditInstalled(g,async()=>{},(done,total)=>{
+            s.message='正在核对已安装文件… '+(total?Math.floor(done*100/total):0)+'%';
+            s.time=Date.now();
+          });
+          if(audit.mismatch.length){
+            pendingRebuild={g,...audit};
+            const bytes=audit.mismatch.reduce((n,x)=>n+x.f.size,0);
+            s.rebuild={count:audit.mismatch.length,bytes};
+            s.diagnostic=diagnostic('scan',{code:'ARK-1109'});
+            return phase('blocked','发现 '+audit.mismatch.length+' 个与旧版清单不一致的文件（'+(bytes/2**20).toFixed(1)+' MiB）。它们可能是汉化或 MOD 改过的；可点「重建受损文件」：删除这些文件并从目标版本整份重新下载，其余文件仍复用旧数据。');
+          }
+          takeover=true; g.reconcile=true; g.takeover=true;
+          online.eligible(g,false,true,true);
+        }
+      }
       const result=desktop.discover(g);
       if(result.current)return phase('current','本机 Steam 缓存与已安装版本一致。可切换独立下载在线核对。');
       g=result.g;
       plan=result.plan;
       if(g.reconcile)s.reconcile={missing:plan.jobs.reduce((n,j)=>n+(j.restored?.length||0),0)};
+      if(takeover)s.rebuilt={count:s.reconcile?.missing||0};
       s.install.target=g.target;
       s.prep.target=s.prep.pending=s.prep.manifests=true;
-      if(await showPlan()) phase('ready',s.recovery?'发现未完成的写入。确认后将核验缓存并恢复更新。':
-        '使用已登录的 Steam 下载，无需再次扫码。请暂停 Steam 中的 ARK 更新并退出游戏。');
+      const ready=s.recovery?'发现未完成的写入。确认后将核验缓存并恢复更新。':
+        '使用已登录的 Steam 下载，无需再次扫码。请暂停 Steam 中的 ARK 更新并退出游戏。';
+      if(await showPlan()) phase('ready',takeover?
+        '已核对本地文件：'+(s.reconcile?.missing||0)+' 个受损或缺失文件将整份重新下载，其余文件照旧复用。'+ready:ready);
       return;
     }
     if (s.mode==='online') {
@@ -737,6 +777,26 @@ function create(profile = require('./profile').profile(), locale = windowsLangua
       void task(async () => {
         await delay(50);
         await scan();
+      });
+      return;
+    }
+    if (key === 'rebuild-damaged') {
+      check(!s.noticeRequired, '请先阅读安全声明');
+      check(s.phase === 'blocked' && pendingRebuild && s.rebuild, '没有可重建的受损文件');
+      void task(async () => {
+        const pending = pendingRebuild;
+        check(!L.client().game, '请先退出游戏，再重建受损文件。');
+        desktop.stable(pending.g);
+        phase('scan','正在删除已确认的受损文件并重新生成计划…');
+        for (const {f} of pending.mismatch) {
+          const p = L.confined(pending.g.root, f.filename);
+          try { L.installPath(p); } catch(e) { if (e.code === 'ENOENT') continue; throw e; }
+          fs.unlinkSync(p);
+        }
+        pendingRebuild = null;
+        takeover = true;
+        delete s.rebuild;
+        await scan(false, true);
       });
       return;
     }

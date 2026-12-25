@@ -147,6 +147,55 @@ test('Steam restarts mid-patch: no commit and retry uses durable chunks',async t
   await run('scan');assert(s.recovery);await run('start');await run('confirm-skip');
   assert.equal(s.phase,'finished',s.message);assert.equal(sent.length,2);
 });
+test('166 after a bad Steam verification rebuilds only the mismatched file after explicit confirmation',async t=>{
+  const {s,run,root,file,text,sent}=fixture(t);
+  fs.writeFileSync(file,text.replace('"StateFlags" "518"','"StateFlags" "166"'));
+  fs.writeFileSync(path.join(root,'dlc.bin'),'ZZZ'); // same size, as a localization patch would do
+  await run('scan');
+  assert.equal(s.phase,'blocked',s.message);
+  assert.equal(s.diagnostic.code,'ARK-1109');
+  assert.deepEqual(s.rebuild,{count:1,bytes:3});
+  assert.match(s.stateInfo.text,/FilesMissing \| FilesCorrupt/);
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'ZZZ');
+  await run('rebuild-damaged');
+  assert.equal(s.phase,'ready',s.message);
+  assert.equal(s.rebuilt.count,1);
+  assert(!fs.existsSync(path.join(root,'dlc.bin')));
+  await run('start');assert.equal(s.phase,'review',s.message);
+  await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(fs.readFileSync(path.join(root,main),'utf8'),'XYZ');
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'JKL');
+  assert.equal(L.parse(fs.readFileSync(file,'utf8')).flags,4);
+  assert.equal(sent.length,2);
+});
+for(const flag of [1044,1046])test('empty-transfer '+flag+' is taken over only after local verification',async t=>{
+  const {s,run,file,text,root}=fixture(t);
+  fs.writeFileSync(file,text.replace('"StateFlags" "518"','"StateFlags" "'+flag+'"'));
+  await run('scan');assert.equal(s.phase,'ready',s.message);
+  assert.match(s.stateInfo.text,/UpdateStarted/);
+  await run('start');await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(L.parse(fs.readFileSync(file,'utf8')).flags,4);
+  assert.equal(fs.readFileSync(path.join(root,main),'utf8'),'XYZ');
+});
+test('update-started flags with transfer progress are still refused',async t=>{
+  const {s,run,file,text}=fixture(t);
+  fs.writeFileSync(file,text.replace('"StateFlags" "518"','"StateFlags" "1044"')
+    .replace('"BytesDownloaded" "0"','"BytesDownloaded" "5"'));
+  await run('scan');
+  assert.equal(s.diagnostic.code,'ARK-1109');
+  assert.match(s.message,/已启动更新并锁定安装/);
+  assert.equal(s.rebuild,undefined);
+});
+test('166 with a missing executable uses self-check and restores it instead of failing detection',async t=>{
+  const {s,run,root,file,text}=fixture(t);
+  fs.unlinkSync(path.join(root,main));
+  t.mock.method(L,'locate',opts=>native({...opts,steam:path.dirname(path.dirname(file))}));
+  fs.writeFileSync(file,text.replace('"StateFlags" "518"','"StateFlags" "166"'));
+  await run('scan');assert.equal(s.phase,'ready',s.message);
+  assert.equal(s.rebuilt.count,1);
+  await run('start');await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(fs.readFileSync(path.join(root,main),'utf8'),'XYZ');
+});
 test('restart between cyclic moves uses the journal when the source has been overwritten',async t=>{
   const {root,work}=fixture(t);
   const name='cycle.bin',file=path.join(root,name);

@@ -84,6 +84,7 @@ function parse(text) {
     flags,
     emptyTransfer: get('BytesDownloaded') === '0' && get('BytesStaged') === '0',
     size: Number(get('SizeOnDisk')),
+    downloadedBytes: Number(get('BytesDownloaded') || 0),
     stagedBytes: Number(get('BytesStaged') || 0),
     stage: Number(get('BytesToStage') || 0),
     network: Number(get('BytesToDownload') || 0),
@@ -142,7 +143,11 @@ function locate({steam: override, selected, report = {}, repair = false} = {}) {
       }
     }
     const missingExe=!fs.existsSync(exe);
-    const repairable=repair && [54,566].includes(meta.flags) && meta.emptyTransfer && fs.existsSync(path.dirname(exe));
+    const repairBits=meta.flags & ~(2|4|16|32|64|128|512|1024);
+    const selfCheck=(meta.flags&4) && !(meta.flags&(1|8|2048)) && !repairBits &&
+      !!(meta.flags&(16|32|128|512|1024));
+    const repairable=repair && meta.emptyTransfer && fs.existsSync(path.dirname(exe)) &&
+      ([54,566].includes(meta.flags) || selfCheck);
     if(missingExe&&!interrupted&&!repairable){
       if(fs.existsSync(root))report.missingExe=true;
       return;
