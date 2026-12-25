@@ -196,6 +196,28 @@ test('166 with a missing executable uses self-check and restores it instead of f
   await run('start');await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
   assert.equal(fs.readFileSync(path.join(root,main),'utf8'),'XYZ');
 });
+test('3301 same-build manifest change is self-checked, allowed and repaired',async t=>{
+  const {s,run,file,text,root}=fixture(t);
+  fs.writeFileSync(file,text.replace('"buildid" "10" "TargetBuildID" "11"','"buildid" "11" "TargetBuildID" "11"'));
+  await run('scan');assert.equal(s.phase,'ready',s.message);
+  assert.match(s.message,/按公开清单修正版本记录/);
+  await run('start');await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(L.parse(fs.readFileSync(file,'utf8')).build,'11');
+  assert.equal(L.parse(fs.readFileSync(file,'utf8')).flags,4);
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'JKL');
+});
+test('3301 with same-build manifest change plus a damaged file asks for the rebuild confirmation',async t=>{
+  const {s,run,file,text,root}=fixture(t);
+  fs.writeFileSync(file,text.replace('"buildid" "10" "TargetBuildID" "11"','"buildid" "11" "TargetBuildID" "11"'));
+  fs.writeFileSync(path.join(root,'dlc.bin'),'ZZZ');
+  await run('scan');
+  assert.equal(s.phase,'blocked',s.message);
+  assert.equal(s.diagnostic.code,'ARK-3301');
+  assert.deepEqual(s.rebuild,{count:1,bytes:3});
+  await run('rebuild-damaged');assert.equal(s.phase,'ready',s.message);
+  await run('start');await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'JKL');
+});
 test('restart between cyclic moves uses the journal when the source has been overwritten',async t=>{
   const {root,work}=fixture(t);
   const name='cycle.bin',file=path.join(root,name);

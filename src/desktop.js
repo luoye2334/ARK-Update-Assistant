@@ -141,11 +141,14 @@ async function auditInstalled(g, gate=async()=>{}, progress=()=>{}){
 }
 function discover(g){
   const {build,changed}=module.exports.targets(g);
-  if(BigInt(build)<BigInt(g.build) || (g.pending && g.target!==g.build && g.target!==build))throw problem(3301);
+  // allowMismatch is set by the controller only after its own SHA-1 audit of
+  // the installed files (and, when needed, the explicit damaged-file rebuild).
+  // A changed manifest is then actionable even if buildid did not increase.
+  if(!g.allowMismatch && (BigInt(build)<BigInt(g.build) || (g.pending && g.target!==g.build && g.target!==build)))throw problem(3301);
   const next={...g,target:build,work:path.join(path.dirname(g.work),g.build+'-'+build)};
   E.checkRecovery(next);
   if(build===g.build && !changed.length && !g.pending && g.flags===4 && !g.interrupted)return {current:true};
-  if(!changed.length || build===g.build)throw problem(3301);
+  if(!changed.length || (build===g.build && !g.allowMismatch))throw problem(3301);
   if(!g.emptyTransfer)throw problem(3303);
   stable(g);
   const audit=[],selection=g.reconcile?repairSelection(next):null;

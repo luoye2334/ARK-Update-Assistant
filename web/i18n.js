@@ -689,7 +689,12 @@ const english = Object.freeze({
   "个与旧版清单不一致的文件（": " files that differ from the old manifest (",
   "MiB）。它们可能是汉化或 MOD 改过的；可点「重建受损文件」：删除这些文件并从目标版本整份重新下载，其余文件仍复用旧数据。": " MiB). They may have been changed by a translation patch or MOD. Select Rebuild damaged files to delete them and download complete target files; other files still reuse old data.",
   "已核对本地文件：": "Local verification complete: ",
-  "个受损或缺失文件将整份重新下载，其余文件照旧复用。": " damaged or missing files will be downloaded in full; other files still reuse old data."
+  "个受损或缺失文件将整份重新下载，其余文件照旧复用。": " damaged or missing files will be downloaded in full; other files still reuse old data.",
+  "Steam 版本记录与公开清单不一致，正在核对已安装文件…": "The Steam version record differs from the public manifest. Checking installed files…",
+  "Steam 的版本/清单记录不一致；本地核对发现": "The Steam version/manifest record is inconsistent; local verification found ",
+  "个内容不一致的文件（": " files with mismatched content (",
+  "MiB）。它们可能是汉化或 MOD 改过的；可点「重建受损文件」：删除这些文件并按公开版本整份重新下载，其余文件仍复用旧数据。": " MiB). They may have been changed by a translation patch or MOD. Select Rebuild damaged files to delete them and download the full public target files; other files still reuse old data.",
+  "已核对本地文件，将按公开清单修正版本记录与文件。": "Local files verified. The version record and files will be corrected to the public manifest."
 });
 
 function translate(value, lang) {

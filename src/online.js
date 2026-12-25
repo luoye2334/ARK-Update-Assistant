@@ -101,7 +101,10 @@ async function discover(client, installation, gate, progress) {
       '上次计划与当前版本不一致，请用 Steam 修复','ARK-2002');
     return {g, current:true, syncRecord:build!==g.build};
   }
-  check(BigInt(build)>BigInt(g.build) && changed.length>0,
+  // A changed public manifest is actionable even when buildid did not
+  // increase (for example an inconsistent/rolled-back Steam version record).
+  // The old files are still verified before anything is written.
+  check(changed.length>0,
     '公开版本与已安装清单不一致，无法安全生成计划。请使用 Steam 验证游戏。','ARK-3206');
   progress(g,changed);
   const jobs=[], witnesses=[];

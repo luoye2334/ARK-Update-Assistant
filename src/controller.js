@@ -242,7 +242,7 @@ let takeover = false, pendingRebuild = null;
     s.gameRoot = g.root;
     if (s.mode==='client') {
       if(takeover){
-        g.reconcile=true; g.takeover=true;
+        g.reconcile=true; g.takeover=true; g.localAudited=true;
         online.eligible(g,false,true,true);
       }else{
         g.reconcile=[54,566].includes(g.flags) && g.emptyTransfer===true && !s.steam.game;
@@ -266,14 +266,43 @@ let takeover = false, pendingRebuild = null;
             s.diagnostic=diagnostic('scan',{code:'ARK-1109'});
             return phase('blocked','发现 '+audit.mismatch.length+' 个与旧版清单不一致的文件（'+(bytes/2**20).toFixed(1)+' MiB）。它们可能是汉化或 MOD 改过的；可点「重建受损文件」：删除这些文件并从目标版本整份重新下载，其余文件仍复用旧数据。');
           }
-          takeover=true; g.reconcile=true; g.takeover=true;
+          takeover=true; g.reconcile=true; g.takeover=true; g.localAudited=true;
           online.eligible(g,false,true,true);
         }
       }
-      const result=desktop.discover(g);
+      let result;
+      try{ result=desktop.discover(g); }
+      catch(err){
+        // A version/depot-manifest mismatch (ARK-3301) is not proof that the
+        // installed files are bad. Audit them first; only then allow a plan
+        // even though public buildid is not newer than the installed one.
+        if(err.code!=='ARK-3301' || !g.emptyTransfer || s.steam.game || g.interrupted)throw err;
+        if(!g.localAudited){
+          desktop.stable(g);
+          phase('scan','Steam 版本记录与公开清单不一致，正在核对已安装文件…');
+          let audit;
+          try{
+            audit=await desktop.auditInstalled(g,async()=>{},(done,total)=>{
+              s.message='正在核对已安装文件… '+(total?Math.floor(done*100/total):0)+'%';
+              s.time=Date.now();
+            });
+          }catch{ throw err; }
+          if(audit.mismatch.length){
+            pendingRebuild={g,...audit};
+            const bytes=audit.mismatch.reduce((n,x)=>n+x.f.size,0);
+            s.rebuild={count:audit.mismatch.length,bytes};
+            s.diagnostic=diagnostic('scan',{code:'ARK-3301'});
+            return phase('blocked','Steam 的版本/清单记录不一致；本地核对发现 '+audit.mismatch.length+' 个内容不一致的文件（'+(bytes/2**20).toFixed(1)+' MiB）。它们可能是汉化或 MOD 改过的；可点「重建受损文件」：删除这些文件并按公开版本整份重新下载，其余文件仍复用旧数据。');
+          }
+          g={...g,localAudited:true};
+        }
+        g={...g,allowMismatch:true};
+        result=desktop.discover(g);
+      }
       if(result.current)return phase('current','本机 Steam 缓存与已安装版本一致。可切换独立下载在线核对。');
       g=result.g;
       plan=result.plan;
+      const adjusted=g.allowMismatch===true;
       if(g.reconcile)s.reconcile={missing:plan.jobs.reduce((n,j)=>n+(j.restored?.length||0),0)};
       if(takeover)s.rebuilt={count:s.reconcile?.missing||0};
       s.install.target=g.target;
@@ -281,7 +310,8 @@ let takeover = false, pendingRebuild = null;
       const ready=s.recovery?'发现未完成的写入。确认后将核验缓存并恢复更新。':
         '使用已登录的 Steam 下载，无需再次扫码。请暂停 Steam 中的 ARK 更新并退出游戏。';
       if(await showPlan()) phase('ready',takeover?
-        '已核对本地文件：'+(s.reconcile?.missing||0)+' 个受损或缺失文件将整份重新下载，其余文件照旧复用。'+ready:ready);
+        '已核对本地文件：'+(s.reconcile?.missing||0)+' 个受损或缺失文件将整份重新下载，其余文件照旧复用。'+ready:
+        adjusted?'已核对本地文件，将按公开清单修正版本记录与文件。'+ready:ready);
       return;
     }
     if (s.mode==='online') {

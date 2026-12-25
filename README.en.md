@@ -13,6 +13,13 @@ In the demo below, the assistant downloads **1.70 GiB** and writes **188 GiB** i
 > [!WARNING]
 > **Back up your saves first.** The assistant patches files in place without a complete rollback copy. Interruptions may require a Steam repair or a fresh download. We tested simulated downloads, patches and recovery in v0.8.1. A complete live patch has yet to be tested end to end.
 
+## Local v0.8.5 changes: 3301 / 3206 version-record mismatch
+
+- **Client 3301**: when the public `build` is not newer than the installed one (same or lower `buildid`), `TargetBuildID` disagrees, or the same build has changed depot manifests, the assistant no longer stops immediately. With `BytesDownloaded`/`BytesStaged` both zero, no downloading leftovers and ARK closed, it first runs the same local SHA-1 audit. Mismatched files still pause for the explicit **Rebuild damaged files** confirmation. Once the old files are verified/rebuilt, a changed public manifest is actionable even if buildid did not increase.
+- **Independent 3206**: the requirement that the public build must be greater than the installed build is removed. Any changed depot proceeds to planning; `verifyOld`/`verifyNew` still protect the write stage.
+- **Still refused**: no changed depots (build only), unreadable/missing manifests (several original 3301 causes), or an empty plan with no file operations (the remaining 3206 branch).
+- All 0.8.4 self-check takeover and 0.8.3 download/write changes remain.
+
 ## Local v0.8.4 changes: self-check takeover
 
 The assistant no longer rejects solely from Steam's `StateFlags`. **When Steam has no actual download or staging progress** (`BytesDownloaded=0`, `BytesStaged=0`, no `downloading\2399830` leftovers):
