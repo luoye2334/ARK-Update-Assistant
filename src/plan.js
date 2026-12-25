@@ -36,9 +36,11 @@ function normalize(m) {
 
 // ops per changed file: keep (already in place), move (copy from old data), download (new data)
 // rebuild maps a lower-case filename to the damaged file's actual size on
-// disk. Such a file stays in place, but none of its old bytes may be used:
-// every target chunk is downloaded, and other files cannot move from it.
-function buildPlan(oldM, newM, rebuild=null) {
+// disk. Such a file stays in place. rebuildGood optionally maps the same name
+// to the SHA set of its individually verified old chunks: only those chunks
+// may be kept/moved, everything else is downloaded. Without a good set the
+// whole file is untrusted and every target chunk is downloaded.
+function buildPlan(oldM, newM, rebuild=null, rebuildGood=null) {
   const key = (n) => n.toLowerCase();
   const oldFiles = new Map(
     oldM.files.filter((f) => !(f.flags & DIR_FLAG)).map((f) => [key(f.filename), f]),
@@ -47,8 +49,11 @@ function buildPlan(oldM, newM, rebuild=null) {
   // sha -> first known location in the old build
   const oldChunks = new Map();
   for (const f of oldFiles.values()) {
-    if (rebuild?.has(key(f.filename))) continue;
+    const name=key(f.filename), forced=!!rebuild?.has(name);
+    const good=forced?rebuildGood?.get(name):null;
+    if(forced && !good)continue;
     for (const c of f.chunks) {
+      if(forced && !good.has(c.sha))continue;
       if (!oldChunks.has(c.sha))
         oldChunks.set(c.sha, { file: f.filename, offset: c.offset, len: c.cb_original });
     }
@@ -69,6 +74,7 @@ function buildPlan(oldM, newM, rebuild=null) {
     newNames.add(key(f.filename));
     const old = oldFiles.get(key(f.filename));
     const force = !!(rebuild && rebuild.has(key(f.filename)));
+    const good = force ? rebuildGood?.get(key(f.filename)) : null;
     if (!force && old && old.sha_content === f.sha_content && old.size === f.size) {
       totals.unchangedFiles++;
       continue;
@@ -77,8 +83,8 @@ function buildPlan(oldM, newM, rebuild=null) {
     const oldAt = new Map(old ? old.chunks.map((c) => [c.offset, c.sha]) : []);
     const ops = f.chunks.map((c) => {
       const op = { offset: c.offset, len: c.cb_original, sha: c.sha, compressed: c.cb_compressed };
-      if (force) op.type = 'download';
-      else if (oldAt.get(c.offset) === c.sha) op.type = 'keep';
+      if (force && !good) op.type = 'download';
+      else if (oldAt.get(c.offset) === c.sha && (!force || good.has(c.sha))) op.type = 'keep';
       else if (oldChunks.has(c.sha)) {
         op.type = 'move';
         op.src = oldChunks.get(c.sha);

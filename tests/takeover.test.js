@@ -1,8 +1,10 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {describeFlags}=require('../src/diagnostics');
 const {eligible,takeoverEligible}=require('../src/online');
 const E=require('../src/engine'),L=require('../src/local');
+const D=require('../src/desktop');
 
 const state=flags=>({
   branch:'public',build:'27587035',
@@ -58,4 +60,36 @@ test('a rebuilt file cannot be used as a move source for another file',()=>{
   for(const f of job.plan.files)
     assert(f.ops.every(op=>op.type==='download'&&!op.src),f.filename);
   assert(job.plan.files.some(f=>f.rebuild));
+});
+function parts(name,text,size=4){
+  const buf=Buffer.from(text),chunks=[];
+  for(let i=0;i<buf.length;i+=size){
+    const part=buf.subarray(i,i+size);
+    chunks.push({sha:L.sha(part),offset:i,cb_original:part.length,cb_compressed:part.length});
+  }
+  return {filename:name,size:buf.length,sha_content:L.sha(buf),chunks};
+}
+test('rebuild with verified good chunks keeps them and downloads only the bad target chunks',()=>{
+  const d={id:2399831,target:'2'};
+  const old={files:[parts('a.bin','AAAABBBB')]};
+  const next={files:[parts('a.bin','AAAACCCC')]};
+  const size=new Map([['a.bin',8]]);
+  const all=E.makeJob(d,old,next,size);
+  assert(all.plan.files[0].ops.every(op=>op.type==='download'));
+  const good=new Map([['a.bin',new Set([L.sha('AAAA')])]]);
+  const job=E.makeJob(d,old,next,size,good);
+  assert.deepEqual(job.plan.files[0].ops.map(op=>op.type),['keep','download']);
+  assert.equal(job.plan.files[0].rebuild,true);
+  assert.equal(job.plan.files[0].oldSize,8);
+});
+test('goodChunks reports only still-matching chunks and ignores out-of-range chunks',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ark-good-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const f=parts('a.bin','AAAABBBB');
+  const file=path.join(dir,'a.bin');
+  fs.writeFileSync(file,'AAAAXXXX');
+  const good=await D.goodChunks(file,f,8);
+  assert.deepEqual([...good],[L.sha('AAAA')]);
+  const short=await D.goodChunks(file,f,4);
+  assert.deepEqual([...short],[L.sha('AAAA')]);
 });

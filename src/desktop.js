@@ -83,6 +83,7 @@ function repairJob(g,d,prev,dest,selection,audit){
   const old=prev.files.filter(f=>!(f.flags&64));
   const current=new Map(dest.files.filter(f=>!(f.flags&64)).map(f=>[f.filename,f]));
   const rebuild=g.rebuild?.get(d.id)||selection?.rebuild?.get(d.id)||null;
+  const rebuildGood=g.rebuildGood?.get(d.id)||null;
   const restored=[];
   for(const f of old){
     const next=current.get(f.filename);
@@ -99,7 +100,7 @@ function repairJob(g,d,prev,dest,selection,audit){
     }
   }
   const added=new Set(restored);
-  const job=E.makeJob(d,{...prev,files:prev.files.filter(f=>!added.has(f.filename))},dest,rebuild);
+  const job=E.makeJob(d,{...prev,files:prev.files.filter(f=>!added.has(f.filename))},dest,rebuild,rebuildGood);
   // Never turn a missing file into a rename or a deletion.
   const additions=new Set(job.layout.filter(r=>r.kind==='added').map(r=>r.to));
   if(restored.some(n=>!additions.has(n)))throw problem(3308);
@@ -124,9 +125,27 @@ async function verifyUnchanged(g,plan,step,gate){
       {code:'ARK-4001',failedFile:path.win32.basename(f.name)});
   }
 }
+async function goodChunks(file,spec,actualSize,gate=async()=>{}){
+  const good=new Set();
+  let handle;
+  try{ handle=await fs.promises.open(file,'r'); }catch{ return good; }
+  try{
+    let buf=null;
+    for(const c of spec.chunks){
+      if(c.offset+c.cb_original>actualSize)continue;
+      if(!buf||buf.length<c.cb_original)buf=Buffer.allocUnsafe(c.cb_original);
+      const view=buf.subarray(0,c.cb_original);
+      const {bytesRead}=await handle.read(view,0,view.length,c.offset);
+      if(bytesRead===view.length && L.sha(view)===c.sha)good.add(c.sha);
+      await gate();
+    }
+  }finally{ await handle.close(); }
+  return good;
+}
 // The assistant's own read-only verification of the installed build. It is
-// only used for blocked Steam states that have no transfer progress. Files
-// that do not match the installed manifest are never used as old data again.
+// only used for blocked Steam states that have no transfer progress. For a
+// mismatched file, goodChunks() identifies the chunks that still match the
+// installed manifest; only the remaining chunks have to be downloaded.
 async function auditInstalled(g, gate=async()=>{}, progress=()=>{}){
   const {changed}=module.exports.targets(g);
   const lists=[];
@@ -147,11 +166,15 @@ async function auditInstalled(g, gate=async()=>{}, progress=()=>{}){
       let st;
       try{ st=L.installPath(p); }
       catch(e){ if(e.code==='ENOENT'){missing.push({d,f});continue;} throw e; }
-      if(st.size!==f.size){mismatch.push({d,f,actualSize:st.size});done+=f.size;progress(done,total);continue;}
+      if(st.size!==f.size){
+        mismatch.push({d,f,actualSize:st.size,good:await goodChunks(p,f,st.size,gate)});
+        done+=f.size;progress(done,total);continue;
+      }
       const actual=await E.digest(p,async n=>{
         done+=n;progress(done,total);await gate();
       });
-      if(actual!==f.sha_content)mismatch.push({d,f});
+      if(actual!==f.sha_content)
+        mismatch.push({d,f,good:await goodChunks(p,f,st.size,gate)});
     }
   }
   return {changed,mismatch,missing,total};
@@ -353,4 +376,4 @@ async function download(g,jobs,step,gate,show,options={}){
     }
   }
 }
-module.exports={problem,verifyUnchanged,targets,discover,stable,snapshot,download,shutdown,command,authenticateBinary,auditInstalled};
+module.exports={problem,verifyUnchanged,targets,discover,stable,snapshot,download,shutdown,command,authenticateBinary,auditInstalled,goodChunks};

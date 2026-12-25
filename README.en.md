@@ -13,6 +13,15 @@ In the demo below, the assistant downloads **1.70 GiB** and writes **188 GiB** i
 > [!WARNING]
 > **Back up your saves first.** The assistant patches files in place without a complete rollback copy. Interruptions may require a Steam repair or a fresh download. We tested simulated downloads, patches and recovery in v0.8.1. A complete live patch has yet to be tested end to end.
 
+## Local v0.8.7 changes: per-chunk verification — download only bad chunks
+
+v0.8.6 treated a mismatched large file as wholly untrusted and forced every target chunk to download — a 1-byte change in a 190 GiB file still re-downloaded 190 GiB. v0.8.7 verifies chunks:
+
+- After the whole-file hash mismatches, `auditInstalled()` reads every old-manifest chunk of that file and checks SHA-1, producing the `good` chunk set.
+- `buildPlan(old,new,rebuild,rebuildGood)`: good old chunks may be `keep` (same offset + hash) or used as a `move` source (also by other files); bad chunks or chunks absent from `good` are always `download`. Other files cannot use unverified chunks.
+- If no good chunk remains (e.g. a localization patch repacked the whole pak), it falls back to downloading the whole file. The 0.8.6 in-place/keep-file behaviour, skipped `verifyOld`, full-file `verifyNew` and interruption recovery all remain; recovery does not persist `good` yet, so it conservatively falls back to full-file download.
+- Blocked prompts still show mismatch and missing counts/sizes.
+
 ## Local v0.8.6 changes: rebuild damaged files in place (no deletion)
 
 - **No deletion:** confirming **Rebuild damaged files** no longer unlinks the mismatched files. It records their names and leaves them at their original paths; every target chunk is forced to download and overwrite the file in place. None of its old bytes are reused: its chunks are excluded from `oldChunks`, so other files cannot `move` from it.

@@ -60,7 +60,7 @@ function create(profile = require('./profile').profile(), locale = windowsLangua
   refreshRoute();
 let g, plan, ctx, inspection, selected, preview;
 let takeover = false, pendingRebuild = null, rebuildSelection = null;
-let resumingSaved = false;
+let rebuildGoodSelection = null, resumingSaved = false;
   const api = { state: s, action, configure, syncMetrics };
   let nextRead=0;
   function syncMetrics() {
@@ -178,7 +178,7 @@ let resumingSaved = false;
   }
   async function scan(reuseStatus = false, keepTakeover = false) {
     reset();
-    if (!keepTakeover) { takeover = false; resumingSaved = false; pendingRebuild = null; rebuildSelection = null; delete s.rebuild; delete s.rebuilt; }
+    if (!keepTakeover) { takeover = false; resumingSaved = false; pendingRebuild = null; rebuildSelection = null; rebuildGoodSelection = null; delete s.rebuild; delete s.rebuilt; }
     preview = null;
     s.history = null;
     s.alert = '';
@@ -255,6 +255,7 @@ let resumingSaved = false;
       if(takeover){
         g.reconcile=true; g.takeover=true; g.localAudited=true;
         if(rebuildSelection)g.rebuild=rebuildSelection;
+        if(rebuildGoodSelection)g.rebuildGood=rebuildGoodSelection;
         online.eligible(g,false,true,true,resumingSaved);
       }else{
         g.reconcile=[54,566].includes(g.flags) && g.emptyTransfer===true && !s.steam.game;
@@ -837,17 +838,23 @@ let resumingSaved = false;
         check(!L.client().game, '请先退出游戏，再重建受损文件。');
         desktop.stable(pending.g);
         phase('scan','正在为受损文件生成原位重建计划…');
-        const rebuild=new Map();
-        for (const {d,f} of pending.mismatch) {
+        const rebuild=new Map(),rebuildGood=new Map();
+        for (const {d,f,good} of pending.mismatch) {
           const p = L.confined(pending.g.root, f.filename);
           let st;
           try { st = L.installPath(p); } catch(e) { if (e.code === 'ENOENT') continue; throw e; }
           const names=rebuild.get(d.id)||new Map();
           names.set(f.filename.toLowerCase(),st.size);
           rebuild.set(d.id,names);
+          if(good instanceof Set && good.size){
+            const per=rebuildGood.get(d.id)||new Map();
+            per.set(f.filename.toLowerCase(),good);
+            rebuildGood.set(d.id,per);
+          }
         }
         pendingRebuild = null;
         rebuildSelection=rebuild.size?rebuild:null;
+        rebuildGoodSelection=rebuildGood.size?rebuildGood:null;
         takeover = true;
         delete s.rebuild;
         await scan(false, true);

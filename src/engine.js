@@ -12,7 +12,7 @@ const add = (items, map) => items.reduce((t, v) => t + map(v), 0);
 const files = (m) => m.files.filter((f) => !(f.flags & 64));
 const layoutOps = require('./layout');
 const fail = '清单包含路径冲突或不支持的文件类型，请使用 Steam 更新。';
-function makeJob(d, oldM, newM, rebuild=null) {
+function makeJob(d, oldM, newM, rebuild=null, rebuildGood=null) {
   const old = files(oldM),
     next = files(newM),
     map = new Map(old.map((f) => [f.filename.toLowerCase(), f]));
@@ -45,7 +45,7 @@ function makeJob(d, oldM, newM, rebuild=null) {
   const targets = new Map(next.map(f => [f.filename, f.sha_content]));
   const { layout, retained, existing } = layoutOps.classify(old, next);
   // No in-place instruction may depend on a source that could already be moved on restart.
-  const plan = buildPlan({files: retained}, {files: existing}, rebuild);
+  const plan = buildPlan({files: retained}, {files: existing}, rebuild, rebuildGood);
   check(!plan.deleted.length, fail);
   const downloads = new Map();
   for (const row of layout) if (row.kind === 'added')
