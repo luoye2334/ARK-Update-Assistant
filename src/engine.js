@@ -12,7 +12,7 @@ const add = (items, map) => items.reduce((t, v) => t + map(v), 0);
 const files = (m) => m.files.filter((f) => !(f.flags & 64));
 const layoutOps = require('./layout');
 const fail = '清单包含路径冲突或不支持的文件类型，请使用 Steam 更新。';
-function makeJob(d, oldM, newM) {
+function makeJob(d, oldM, newM, rebuild=null) {
   const old = files(oldM),
     next = files(newM),
     map = new Map(old.map((f) => [f.filename.toLowerCase(), f]));
@@ -45,7 +45,7 @@ function makeJob(d, oldM, newM) {
   const targets = new Map(next.map(f => [f.filename, f.sha_content]));
   const { layout, retained, existing } = layoutOps.classify(old, next);
   // No in-place instruction may depend on a source that could already be moved on restart.
-  const plan = buildPlan({files: retained}, {files: existing});
+  const plan = buildPlan({files: retained}, {files: existing}, rebuild);
   check(!plan.deleted.length, fail);
   const downloads = new Map();
   for (const row of layout) if (row.kind === 'added')
@@ -184,7 +184,14 @@ function checkRecovery(g) {
 }
 function identityOf({jobs,witnesses}) {
   return JSON.stringify(layoutOps.manifestChecks(jobs,witnesses)
-    .map(j=>[j.d.id,j.d.old,j.d.target,j.sourceHash,j.targetHash,...(j.restored?.length?[j.restored]:[])]));
+    .map(j=>{
+      const row=[j.d.id,j.d.old,j.d.target,j.sourceHash,j.targetHash];
+      if(j.restored?.length||j.rebuild?.length){
+        row.push(j.restored||[]);
+        if(j.rebuild?.length)row.push(j.rebuild);
+      }
+      return row;
+    }));
 }
 // Accounting never authorizes a write. Recovery still validates the plan,
 // authenticates manifests and checks all final hashes before commit.
@@ -257,6 +264,9 @@ async function verifyOld(g, jobs, step) {
   for (const j of jobs)
     for (const f of j.plan.files) {
       const p = confined(g.root, f.filename);
+      // Rebuild files are overwritten completely from downloaded target
+      // chunks; their untrusted old bytes are never read or hashed as source.
+      if (f.rebuild) { f.complete = false; continue; }
       const actual=await digest(p, (n) => step?.(n, j.d, f.filename));
       f.complete=false;
       if(actual===f.previous)continue;

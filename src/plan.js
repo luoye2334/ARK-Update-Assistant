@@ -35,7 +35,10 @@ function normalize(m) {
 }
 
 // ops per changed file: keep (already in place), move (copy from old data), download (new data)
-function buildPlan(oldM, newM) {
+// rebuild maps a lower-case filename to the damaged file's actual size on
+// disk. Such a file stays in place, but none of its old bytes may be used:
+// every target chunk is downloaded, and other files cannot move from it.
+function buildPlan(oldM, newM, rebuild=null) {
   const key = (n) => n.toLowerCase();
   const oldFiles = new Map(
     oldM.files.filter((f) => !(f.flags & DIR_FLAG)).map((f) => [key(f.filename), f]),
@@ -44,6 +47,7 @@ function buildPlan(oldM, newM) {
   // sha -> first known location in the old build
   const oldChunks = new Map();
   for (const f of oldFiles.values()) {
+    if (rebuild?.has(key(f.filename))) continue;
     for (const c of f.chunks) {
       if (!oldChunks.has(c.sha))
         oldChunks.set(c.sha, { file: f.filename, offset: c.offset, len: c.cb_original });
@@ -64,7 +68,8 @@ function buildPlan(oldM, newM) {
     if (f.flags & DIR_FLAG) continue;
     newNames.add(key(f.filename));
     const old = oldFiles.get(key(f.filename));
-    if (old && old.sha_content === f.sha_content && old.size === f.size) {
+    const force = !!(rebuild && rebuild.has(key(f.filename)));
+    if (!force && old && old.sha_content === f.sha_content && old.size === f.size) {
       totals.unchangedFiles++;
       continue;
     }
@@ -72,7 +77,8 @@ function buildPlan(oldM, newM) {
     const oldAt = new Map(old ? old.chunks.map((c) => [c.offset, c.sha]) : []);
     const ops = f.chunks.map((c) => {
       const op = { offset: c.offset, len: c.cb_original, sha: c.sha, compressed: c.cb_compressed };
-      if (oldAt.get(c.offset) === c.sha) op.type = 'keep';
+      if (force) op.type = 'download';
+      else if (oldAt.get(c.offset) === c.sha) op.type = 'keep';
       else if (oldChunks.has(c.sha)) {
         op.type = 'move';
         op.src = oldChunks.get(c.sha);
@@ -81,7 +87,11 @@ function buildPlan(oldM, newM) {
       if (op.type === 'download') totals.downloadCompressed += op.compressed;
       return op;
     });
-    files.push({ filename: f.filename, size: f.size, oldSize: old ? old.size : 0, ops });
+    files.push({
+      filename: f.filename, size: f.size,
+      oldSize: force ? (rebuild.get(key(f.filename)) ?? (old ? old.size : 0)) : (old ? old.size : 0),
+      ops, ...(force ? { rebuild: true } : {}),
+    });
   }
   const deleted = [...oldFiles.values()]
     .filter((f) => !newNames.has(key(f.filename)))

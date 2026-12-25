@@ -67,29 +67,46 @@ function repairSelection(g){
   try{
     if(L.plain(marker).size>16*1024**2)throw problem(3308);
     const rows=JSON.parse(fs.readFileSync(marker,'utf8'));
-    return new Map(rows.filter(r=>Array.isArray(r[5])).map(r=>[r[0],new Set(r[5])]));
+    const restored=new Map(),rebuild=new Map();
+    for(const r of rows){
+      if(Array.isArray(r[5])&&r[5].length)restored.set(r[0],new Set(r[5]));
+      if(Array.isArray(r[6])&&r[6].length){
+        const files=new Map();
+        for(const item of r[6])if(Array.isArray(item))files.set(String(item[0]).toLowerCase(),item[1]);
+        rebuild.set(r[0],files);
+      }
+    }
+    return {restored,rebuild};
   }catch{throw problem(3308);}
 }
 function repairJob(g,d,prev,dest,selection,audit){
   const old=prev.files.filter(f=>!(f.flags&64));
   const current=new Map(dest.files.filter(f=>!(f.flags&64)).map(f=>[f.filename,f]));
+  const rebuild=g.rebuild?.get(d.id)||selection?.rebuild?.get(d.id)||null;
   const restored=[];
   for(const f of old){
     const next=current.get(f.filename);
     if(!next)continue;
+    // Keep this file in place. E.makeJob receives the rebuild map and forces
+    // every target chunk to be downloaded, never reusing its damaged bytes.
+    if(rebuild?.has(f.filename.toLowerCase()))continue;
     const file=L.confined(g.root,f.filename);
-    if(selection ? selection.get(d.id)?.has(f.filename) : !fs.lstatSync(file,{throwIfNoEntry:false})){
+    const selected=selection?.restored?.get(d.id);
+    if(selection ? !!selected?.has(f.filename) : !fs.lstatSync(file,{throwIfNoEntry:false})){
       restored.push(f.filename);
     }else if(f.size===next.size && f.sha_content===next.sha_content){
       audit.push({name:f.filename,hash:f.sha_content,size:f.size,d});
     }
   }
   const added=new Set(restored);
-  const job=E.makeJob(d,{...prev,files:prev.files.filter(f=>!added.has(f.filename))},dest);
+  const job=E.makeJob(d,{...prev,files:prev.files.filter(f=>!added.has(f.filename))},dest,rebuild);
   // Never turn a missing file into a rename or a deletion.
   const additions=new Set(job.layout.filter(r=>r.kind==='added').map(r=>r.to));
   if(restored.some(n=>!additions.has(n)))throw problem(3308);
   job.restored=restored;
+  const rebuilt=job.plan.files.filter(f=>f.rebuild)
+    .map(f=>[f.filename,f.oldSize]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+  if(rebuilt.length)job.rebuild=rebuilt;
   job.sourceHash=P.fingerprint(prev);
   return job;
 }

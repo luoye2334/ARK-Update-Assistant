@@ -154,13 +154,14 @@ test('166 after a bad Steam verification rebuilds only the mismatched file after
   await run('scan');
   assert.equal(s.phase,'blocked',s.message);
   assert.equal(s.diagnostic.code,'ARK-1109');
-  assert.deepEqual(s.rebuild,{count:1,bytes:3});
+  assert.deepEqual(s.rebuild,{count:1,bytes:3,missing:0,missingBytes:0});
   assert.match(s.stateInfo.text,/FilesMissing \| FilesCorrupt/);
   assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'ZZZ');
   await run('rebuild-damaged');
   assert.equal(s.phase,'ready',s.message);
   assert.equal(s.rebuilt.count,1);
-  assert(!fs.existsSync(path.join(root,'dlc.bin')));
+  // Rebuild keeps the damaged file in place and overwrites it from downloaded chunks.
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'ZZZ');
   await run('start');assert.equal(s.phase,'review',s.message);
   await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
   assert.equal(fs.readFileSync(path.join(root,main),'utf8'),'XYZ');
@@ -213,9 +214,27 @@ test('3301 with same-build manifest change plus a damaged file asks for the rebu
   await run('scan');
   assert.equal(s.phase,'blocked',s.message);
   assert.equal(s.diagnostic.code,'ARK-3301');
-  assert.deepEqual(s.rebuild,{count:1,bytes:3});
+  assert.deepEqual(s.rebuild,{count:1,bytes:3,missing:0,missingBytes:0});
   await run('rebuild-damaged');assert.equal(s.phase,'ready',s.message);
   await run('start');await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'JKL');
+});
+test('an interrupted in-place rebuild keeps its rebuild list across recovery',async t=>{
+  const {s,run,root,file,text,work}=fixture(t);
+  fs.writeFileSync(file,text.replace('"StateFlags" "518"','"StateFlags" "166"'));
+  fs.writeFileSync(path.join(root,'dlc.bin'),'ZZZ');
+  const write=E.writeJob;
+  t.mock.method(E,'writeJob',write);
+  await run('scan');assert.equal(s.phase,'blocked',s.message);
+  await run('rebuild-damaged');assert.equal(s.phase,'ready',s.message);
+  E.writeJob.mock.mockImplementationOnce(async()=>{throw Error('power loss');});
+  await run('start');await run('confirm-skip');assert.equal(s.phase,'error');
+  assert(fs.existsSync(path.join(work,'started.json')));
+  await run('scan');assert.equal(s.phase,'ready',s.message);
+  assert(s.recovery);
+  assert.equal(s.rebuilt.rebuild,1);
+  await run('start');assert.equal(s.phase,'review',s.message);
+  await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
   assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'JKL');
 });
 test('restart between cyclic moves uses the journal when the source has been overwritten',async t=>{

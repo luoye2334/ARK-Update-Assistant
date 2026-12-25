@@ -59,7 +59,8 @@ function create(profile = require('./profile').profile(), locale = windowsLangua
   }
   refreshRoute();
 let g, plan, ctx, inspection, selected, preview;
-let takeover = false, pendingRebuild = null;
+let takeover = false, pendingRebuild = null, rebuildSelection = null;
+let resumingSaved = false;
   const api = { state: s, action, configure, syncMetrics };
   let nextRead=0;
   function syncMetrics() {
@@ -177,7 +178,7 @@ let takeover = false, pendingRebuild = null;
   }
   async function scan(reuseStatus = false, keepTakeover = false) {
     reset();
-    if (!keepTakeover) { takeover = false; pendingRebuild = null; delete s.rebuild; delete s.rebuilt; }
+    if (!keepTakeover) { takeover = false; resumingSaved = false; pendingRebuild = null; rebuildSelection = null; delete s.rebuild; delete s.rebuilt; }
     preview = null;
     s.history = null;
     s.alert = '';
@@ -241,9 +242,20 @@ let takeover = false, pendingRebuild = null;
     L.installPath(g.root, true);
     s.gameRoot = g.root;
     if (s.mode==='client') {
+      if(!takeover && g.interrupted){
+        try{
+          const rows=JSON.parse(fs.readFileSync(path.join(g.work,'started.json'),'utf8'));
+          if(Array.isArray(rows)&&rows.some(r=>
+            (Array.isArray(r[5])&&r[5].length)||(Array.isArray(r[6])&&r[6].length))){
+            takeover=true;
+            resumingSaved=true;
+          }
+        }catch{ /* normal validation reports malformed markers */ }
+      }
       if(takeover){
         g.reconcile=true; g.takeover=true; g.localAudited=true;
-        online.eligible(g,false,true,true);
+        if(rebuildSelection)g.rebuild=rebuildSelection;
+        online.eligible(g,false,true,true,resumingSaved);
       }else{
         g.reconcile=[54,566].includes(g.flags) && g.emptyTransfer===true && !s.steam.game;
         let allowed=true;
@@ -261,10 +273,13 @@ let takeover = false, pendingRebuild = null;
           });
           if(audit.mismatch.length){
             pendingRebuild={g,...audit};
-            const bytes=audit.mismatch.reduce((n,x)=>n+x.f.size,0);
-            s.rebuild={count:audit.mismatch.length,bytes};
+            const bytes=audit.mismatch.reduce((n,x)=>n+(x.actualSize??x.f.size),0);
+            const missingBytes=audit.missing.reduce((n,x)=>n+x.f.size,0);
+            s.rebuild={count:audit.mismatch.length,bytes,missing:audit.missing.length,missingBytes};
             s.diagnostic=diagnostic('scan',{code:'ARK-1109'});
-            return phase('blocked','发现 '+audit.mismatch.length+' 个与旧版清单不一致的文件（'+(bytes/2**20).toFixed(1)+' MiB）。它们可能是汉化或 MOD 改过的；可点「重建受损文件」：删除这些文件并从目标版本整份重新下载，其余文件仍复用旧数据。');
+            return phase('blocked','发现 '+audit.mismatch.length+' 个内容不一致的文件（'+(bytes/2**20).toFixed(1)+' MiB）'+
+              (audit.missing.length?'，另有 '+audit.missing.length+' 个缺失文件（'+(missingBytes/2**20).toFixed(1)+' MiB）':'')+
+              '。可点「重建受损文件」：不一致文件保留原位，用目标版本整块重新下载并覆盖，不再另占一份新文件空间；缺失文件照常补齐。');
           }
           takeover=true; g.reconcile=true; g.takeover=true; g.localAudited=true;
           online.eligible(g,false,true,true);
@@ -289,10 +304,13 @@ let takeover = false, pendingRebuild = null;
           }catch{ throw err; }
           if(audit.mismatch.length){
             pendingRebuild={g,...audit};
-            const bytes=audit.mismatch.reduce((n,x)=>n+x.f.size,0);
-            s.rebuild={count:audit.mismatch.length,bytes};
+            const bytes=audit.mismatch.reduce((n,x)=>n+(x.actualSize??x.f.size),0);
+            const missingBytes=audit.missing.reduce((n,x)=>n+x.f.size,0);
+            s.rebuild={count:audit.mismatch.length,bytes,missing:audit.missing.length,missingBytes};
             s.diagnostic=diagnostic('scan',{code:'ARK-3301'});
-            return phase('blocked','Steam 的版本/清单记录不一致；本地核对发现 '+audit.mismatch.length+' 个内容不一致的文件（'+(bytes/2**20).toFixed(1)+' MiB）。它们可能是汉化或 MOD 改过的；可点「重建受损文件」：删除这些文件并按公开版本整份重新下载，其余文件仍复用旧数据。');
+            return phase('blocked','Steam 的版本/清单记录不一致；本地核对发现 '+audit.mismatch.length+' 个内容不一致的文件（'+(bytes/2**20).toFixed(1)+' MiB）'+
+              (audit.missing.length?'，另有 '+audit.missing.length+' 个缺失文件（'+(missingBytes/2**20).toFixed(1)+' MiB）':'')+
+              '。可点「重建受损文件」：不一致文件保留原位，用公开版本整块重新下载并覆盖，不再另占一份新文件空间；缺失文件照常补齐。');
           }
           g={...g,localAudited:true};
         }
@@ -304,13 +322,14 @@ let takeover = false, pendingRebuild = null;
       plan=result.plan;
       const adjusted=g.allowMismatch===true;
       if(g.reconcile)s.reconcile={missing:plan.jobs.reduce((n,j)=>n+(j.restored?.length||0),0)};
-      if(takeover)s.rebuilt={count:s.reconcile?.missing||0};
+      const rebuildCount=plan.jobs.reduce((n,j)=>n+(j.rebuild?.length||0),0);
+      if(takeover)s.rebuilt={count:(s.reconcile?.missing||0)+rebuildCount,missing:s.reconcile?.missing||0,rebuild:rebuildCount};
       s.install.target=g.target;
       s.prep.target=s.prep.pending=s.prep.manifests=true;
       const ready=s.recovery?'发现未完成的写入。确认后将核验缓存并恢复更新。':
         '使用已登录的 Steam 下载，无需再次扫码。请暂停 Steam 中的 ARK 更新并退出游戏。';
       if(await showPlan()) phase('ready',takeover?
-        '已核对本地文件：'+(s.reconcile?.missing||0)+' 个受损或缺失文件将整份重新下载，其余文件照旧复用。'+ready:
+        '已核对本地文件：'+(s.rebuilt?.count||0)+' 个受损或缺失文件将处理（受损文件原位覆盖、不删除），其余文件照旧复用。'+ready:
         adjusted?'已核对本地文件，将按公开清单修正版本记录与文件。'+ready:ready);
       return;
     }
@@ -817,13 +836,18 @@ let takeover = false, pendingRebuild = null;
         const pending = pendingRebuild;
         check(!L.client().game, '请先退出游戏，再重建受损文件。');
         desktop.stable(pending.g);
-        phase('scan','正在删除已确认的受损文件并重新生成计划…');
-        for (const {f} of pending.mismatch) {
+        phase('scan','正在为受损文件生成原位重建计划…');
+        const rebuild=new Map();
+        for (const {d,f} of pending.mismatch) {
           const p = L.confined(pending.g.root, f.filename);
-          try { L.installPath(p); } catch(e) { if (e.code === 'ENOENT') continue; throw e; }
-          fs.unlinkSync(p);
+          let st;
+          try { st = L.installPath(p); } catch(e) { if (e.code === 'ENOENT') continue; throw e; }
+          const names=rebuild.get(d.id)||new Map();
+          names.set(f.filename.toLowerCase(),st.size);
+          rebuild.set(d.id,names);
         }
         pendingRebuild = null;
+        rebuildSelection=rebuild.size?rebuild:null;
         takeover = true;
         delete s.rebuild;
         await scan(false, true);

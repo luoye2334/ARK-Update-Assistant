@@ -12,18 +12,18 @@ const {publicPlan} = require('./manifest-check');
 // the controller must run desktop.auditInstalled() first and only then pass
 // takeover=true. This predicate only widens the bits that local checking may
 // resolve; an active transfer or another Steam operation still must finish.
-function takeoverEligible(g) {
+function takeoverEligible(g, resuming=false) {
   const flags=g?.flags;
   if(!Number.isSafeInteger(flags) || flags<=0 || flags>0xffffffff)return false;
-  if(g.interrupted || g.emptyTransfer!==true)return false;
+  if((g.interrupted && !resuming) || g.emptyTransfer!==true)return false;
   if(!(flags&4) || flags&(1|8|2048))return false;
   if(flags & ~(2|4|16|32|64|128|512|1024))return false;
   return !!(flags&(16|32|128|512|1024));
 }
-function eligible(g, steamRunning=false, inspectLocked=false, takeover=false) {
+function eligible(g, steamRunning=false, inspectLocked=false, takeover=false, resuming=false) {
   check(g.branch === 'public', '在线规划仅支持 Steam 公开分支。','ARK-1105');
   const flags=g.flags;
-  const selfCheck=takeover===true && takeoverEligible(g);
+  const selfCheck=takeover===true && takeoverEligible(g,resuming);
   check(Number.isSafeInteger(flags) && flags>0 && flags<=0xffffffff && (flags&4) &&
     (!(flags & (1|8|128|2048)) || (flags===678 && g.interrupted && g.emptyTransfer) || selfCheck),
     'Steam 未确认游戏安装完整，请在客户端检查安装或验证文件。','ARK-1109');

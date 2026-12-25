@@ -694,7 +694,13 @@ const english = Object.freeze({
   "Steam 的版本/清单记录不一致；本地核对发现": "The Steam version/manifest record is inconsistent; local verification found ",
   "个内容不一致的文件（": " files with mismatched content (",
   "MiB）。它们可能是汉化或 MOD 改过的；可点「重建受损文件」：删除这些文件并按公开版本整份重新下载，其余文件仍复用旧数据。": " MiB). They may have been changed by a translation patch or MOD. Select Rebuild damaged files to delete them and download the full public target files; other files still reuse old data.",
-  "已核对本地文件，将按公开清单修正版本记录与文件。": "Local files verified. The version record and files will be corrected to the public manifest."
+  "已核对本地文件，将按公开清单修正版本记录与文件。": "Local files verified. The version record and files will be corrected to the public manifest.",
+  "，另有": ", plus ",
+  "个缺失文件（": " missing files (",
+  "。可点「重建受损文件」：不一致文件保留原位，用目标版本整块重新下载并覆盖，不再另占一份新文件空间；缺失文件照常补齐。": ". Select Rebuild damaged files: mismatched files stay in place and are overwritten from full target downloads without allocating a second copy; missing files are filled as usual.",
+  "。可点「重建受损文件」：不一致文件保留原位，用公开版本整块重新下载并覆盖，不再另占一份新文件空间；缺失文件照常补齐。": ". Select Rebuild damaged files: mismatched files stay in place and are overwritten from full public downloads without allocating a second copy; missing files are filled as usual.",
+  "个受损或缺失文件将处理（受损文件原位覆盖、不删除），其余文件照旧复用。": " damaged or missing files will be handled (damaged files overwritten in place, not deleted); other files reuse old data.",
+  "正在为受损文件生成原位重建计划…": "Building an in-place rebuild plan for the damaged files…"
 });
 
 function translate(value, lang) {
