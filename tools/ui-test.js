@@ -157,17 +157,10 @@ async function captureDialog(dialog, path) {
     c.state.metrics.total=null;
     const support=page.locator('#support');
     assert.match(await support.innerText(), /开发阶段/);
-    assert.match(await support.innerText(), /1137902602/);
-    assert.equal(await support.locator('a').getAttribute('href'),'https://github.com/Sylvanysc/ARK-Update-Assistant');
-    await page.evaluate(()=>{
-      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
-        writeText:async value=>{window.copiedGroup=value;}
-      }});
-    });
-    await support.locator('.copyQQ').click();
-    assert.equal(await page.evaluate(()=>window.copiedGroup),'1137902602');
+    assert(!(await support.innerText()).includes('1137902602'));
+    assert.equal(await support.locator('a').getAttribute('href'),'https://github.com/luoye2334/ARK-Update-Assistant');
     await support.locator('#shareThoughts').click();
-    assert.match(await page.locator('#content').innerText(),/1137902602/);
+    assert.match(await page.locator('#content').innerText(),/GitHub/);
     await page.locator('#close').click();
     await page.locator('#privacy').click();
     assert.match(await page.locator('#modal').innerText(), /同步文件夹/);
@@ -382,7 +375,7 @@ async function captureDialog(dialog, path) {
     const issue = new URL(await page.locator('.issueLink').getAttribute('href'));
     assert.equal(
       issue.origin + issue.pathname,
-      'https://github.com/Sylvanysc/ARK-Update-Assistant/issues/new',
+      'https://github.com/luoye2334/ARK-Update-Assistant/issues/new',
     );
     assert(issue.searchParams.get('body').includes('HTTP 304'));
     assert(issue.searchParams.get('body').includes('游戏库数量'));

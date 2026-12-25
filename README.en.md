@@ -13,6 +13,21 @@ In the demo below, the assistant downloads **1.70 GiB** and writes **188 GiB** i
 > [!WARNING]
 > **Back up your saves first.** The assistant patches files in place without a complete rollback copy. Interruptions may require a Steam repair or a fresh download. We tested simulated downloads, patches and recovery in v0.8.1. A complete live patch has yet to be tested end to end.
 
+## Local v0.8.3 changes
+
+This version is based on v0.8.1 R2 with local performance changes only (not an upstream release):
+
+- **Client download pipeline**　A freed slot is refilled immediately instead of waiting until only `window-9` chunks remain. The one-chunk probe, 18→27→36 growth, shrink-to-9 on slow delivery and 45 s retry are unchanged.
+- **No chunk copy**　A Steam-delivered `steamapps\content\…chunk` verified by SHA-1 is used as the cache directly (`cacheFile()` falls back to it); cleanup removes it after success.
+- **Fewer steam.exe calls**　The `+download_chunk` batch cap rose from 9 to 36; freed slots are sent together in one call.
+- **Download cache**　Cached download chunks are no longer fsynced one by one; `cached()` still verifies SHA-1 when reading, so a damaged chunk is fetched again.
+- **Write look-ahead**　The in-place write look-ahead window grew from 1 to 4 blocks (it stops at an overlapping source range or a stash barrier); step order is unchanged.
+- **Write channel**　The 16-byte header and its block data are sent to the write-guard process in one pipe write.
+- **Recovery journal**　Journal blocks are no longer fsynced one by one.
+- **SHA-1**　Whole-block SHA-1 uses Node 24's `crypto.hash()`.
+
+See [write performance notes](docs/WRITE-PERFORMANCE.md) (Chinese).
+
 ## What’s new in v0.8.1 R2
 
 Finish any active update before extracting the new ZIP to a separate folder.
@@ -114,14 +129,13 @@ You can also close ARK and use **Back up saves** without signing in. Each backup
 
 This project is still in development. Your experience helps me decide what to fix next. If the assistant helped you, I’d love to hear how it went. You can also star the project on GitHub.
 
-- **QQ group `1137902602`** for usage questions and sharing your experience.
-- **[GitHub Issues](https://github.com/Sylvanysc/ARK-Update-Assistant/issues/new)** for reproducible bugs. Select **Report a problem** in the footer to preview the details before opening GitHub. Include the version, steps, update stage and exact error code, including the `HTTP` or `Steam EResult` prefix.
+- **[GitHub Issues](https://github.com/luoye2334/ARK-Update-Assistant/issues/new)** for reproducible bugs. Select **Report a problem** in the footer to preview the details before opening GitHub. Include the version, steps, update stage and exact error code, including the `HTTP` or `Steam EResult` prefix.
 
 Keep sign-in QR codes, verification codes, tokens, console links, saves, full configuration files and raw logs private.
 
 ## Technical reference
 
-[Write protection and manifest checks (Chinese)](docs/HARDENING.md) · [File changes and recovery (Chinese)](docs/STRUCTURAL.md) · [v0.8.1 release notes](docs/RELEASE.md)
+[Write protection and manifest checks (Chinese)](docs/HARDENING.md) · [File changes and recovery (Chinese)](docs/STRUCTURAL.md) · [v0.8.1 release notes](docs/RELEASE.md) · [Local write performance changes (Chinese, not upstream)](docs/WRITE-PERFORMANCE.md)
 
 <details>
 <summary>Disk space, file handling and local data</summary>

@@ -13,6 +13,21 @@ Steam 显示只需下载几 GB，游戏盘却要腾出上百 GB？大型资源�
 > [!WARNING]
 > **先备份存档。** 原地写入没有完整的游戏回滚副本。断电或强制退出可能需要用 Steam 修复或重新下载。v0.8.1 通过了模拟补丁与中断恢复测试，尚未用完整的线上补丁验证从下载到写入的全过程。
 
+## v0.8.3 本地更新内容
+
+本版本基于 v0.8.1 R2 修改（非上游发布，只改性能，不改功能）：
+
+- **客户端下载流水线**　下载阶段一有槽位腾出就立刻补派，不再等只剩 `window-9` 个才补；首块探针、18→27→36 增长、慢/卡时缩到 9、45 秒超时重试均保留。
+- **不再复制 chunk**　Steam 落盘的 `steamapps\content\…chunk` 经 SHA-1 校验后直接作为缓存使用（`cacheFile()` 可回退到该文件）；成功后由 cleanup 清掉，不另写一份。
+- **减少 steam.exe 调用**　每批 `+download_chunk` 上限从 9 提到 36；腾出的槽位合成一次调用。
+- **下载缓存**　下载缓存块不再逐块 fsync；读缓存时仍校验 SHA-1，损坏的块会重新获取。
+- **写入预读**　原地写入的预读窗口从 1 块扩大到 4 块（源区间与在途写重叠、或遇到 stash 屏障时停止），步骤顺序不变。
+- **写入通道**　写入保护进程的 16 字节头与块数据合并为一次管道写入。
+- **恢复日志**　journal 块不再逐块 fsync。
+- **SHA-1**　整块 SHA-1 改用 Node 24 的 `crypto.hash()`。
+
+详见 [写入性能修改说明](docs/WRITE-PERFORMANCE.md)。
+
 ## v0.8.1 R2 更新内容
 
 请先完成旧版正在执行的更新，再将 ZIP 解压到新文件夹。
@@ -134,14 +149,13 @@ Get-FileHash .\ARK-Update-Assistant-v0.8.1-win-x64.zip -Algorithm SHA256
 
 项目还在开发中，你的使用体验对我很重要。使用顺利，欢迎分享经验或给项目点个 Star。遇到问题，可以选择以下任一方式。
 
-- **QQ 群 `1137902602`**　适合咨询使用方法和交流更新体验。
-- **[GitHub Issues](https://github.com/Sylvanysc/ARK-Update-Assistant/issues/new)**　适合报告可复现的问题。可在助手页脚点 **问题反馈**，核对版本、操作步骤、出错阶段和完整错误码，再打开 GitHub 提交。请保留 `HTTP` 或 `Steam EResult` 前缀。
+- **[GitHub Issues](https://github.com/luoye2334/ARK-Update-Assistant/issues/new)**　适合报告可复现的问题。可在助手页脚点 **问题反馈**，核对版本、操作步骤、出错阶段和完整错误码，再打开 GitHub 提交。请保留 `HTTP` 或 `Steam EResult` 前缀。
 
 请勿公开登录二维码、验证码、令牌、控制台链接、存档、完整配置或原始日志。
 
 ## 技术资料
 
-[文件写入保护与清单校验（v0.7.0 引入）](docs/HARDENING.md) · [文件变更与中断恢复](docs/STRUCTURAL.md) · [v0.8.1 更新说明](docs/RELEASE.md)
+[文件写入保护与清单校验（v0.7.0 引入）](docs/HARDENING.md) · [文件变更与中断恢复](docs/STRUCTURAL.md) · [v0.8.1 更新说明](docs/RELEASE.md) · [本地写入性能修改（非上游）](docs/WRITE-PERFORMANCE.md)
 
 <details>
 <summary>空间计算、文件处理和本机数据位置</summary>

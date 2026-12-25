@@ -1,3 +1,18 @@
+## ARK 更新助手 v0.8.3 · 本地修改版（非上游发布）
+
+基于 v0.8.1 R2，只改性能。详见 [WRITE-PERFORMANCE.md](WRITE-PERFORMANCE.md)。
+
+- **客户端下载流水线**　槽位一空就立即补派（不再等 `window-9`）；首块探针、18→27→36 增长、慢时缩 9、45 秒重试不变。
+- **不再复制 chunk**　Steam 落盘的 content 文件经 SHA-1 校验后直接当缓存用；cleanup 按登记路径清理。
+- **减少 steam.exe 调用**　每批 `+download_chunk` 上限 9 → 36；腾出的槽位合成一次调用。
+- **下载缓存**　下载缓存块不再逐块 fsync；读缓存仍会校验 SHA-1。
+- **写入预读**　原地写入的预读窗口从 1 块扩大到 4 块（重叠或 stash 屏障即停止）。
+- **写入通道**　写入保护进程的 16 字节头与块数据合并为一次管道写入。
+- **恢复日志**　journal 块不再逐块 fsync。
+- **SHA-1**　整块 SHA-1 改用 Node 24 的 `crypto.hash()`。
+
+验证：Node 24.24.0 下 186/186 测试通过；1.5 GiB 合成基准 130–137 MiB/s（原始 v0.8.1 R2 约 72.7–75.0 MiB/s）。本地 EXE 未签名。
+
 ## ARK 更新助手 v0.8.1 R2 · Windows x64
 
 **[下载 Windows x64 免安装包](https://github.com/Sylvanysc/ARK-Update-Assistant/releases/download/v0.8.1/ARK-Update-Assistant-v0.8.1-win-x64.zip)** · [中文使用说明](https://github.com/Sylvanysc/ARK-Update-Assistant/blob/v0.8.1-r2/README.md) · [English guide](https://github.com/Sylvanysc/ARK-Update-Assistant/blob/v0.8.1-r2/README.en.md)

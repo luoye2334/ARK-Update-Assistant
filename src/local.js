@@ -222,7 +222,7 @@ function folder(p) {
   plain(p, true);
 }
 function sha(buf) {
-  return crypto.createHash('sha1').update(buf).digest('hex');
+  return crypto.hash('sha1', buf, 'hex');
 }
 function atomic(file, buf) {
   const temp = file + '.' + crypto.randomUUID() + '.tmp';
