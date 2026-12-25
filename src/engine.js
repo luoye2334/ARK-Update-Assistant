@@ -3,7 +3,7 @@ const os = require('node:os');
 const fs = require('node:fs'),
   path = require('node:path'),
   crypto = require('node:crypto');
-const { check, plain, installPath, folder, confined, sha, atomic, parse } = require('./local');
+const { check, plain, installPath, folder, confined, sha, atomic, parse, APP } = require('./local');
 const { fingerprint, loadManifest, buildPlan } = require('./plan');
 const scratch = require('./stash');
 const { guardFiles } = require('./guard');
@@ -12,7 +12,7 @@ const add = (items, map) => items.reduce((t, v) => t + map(v), 0);
 const files = (m) => m.files.filter((f) => !(f.flags & 64));
 const layoutOps = require('./layout');
 const fail = '清单包含路径冲突或不支持的文件类型，请使用 Steam 更新。';
-function makeJob(d, oldM, newM) {
+function makeJob(d, oldM, newM, rebuild=null, rebuildGood=null) {
   const old = files(oldM),
     next = files(newM),
     map = new Map(old.map((f) => [f.filename.toLowerCase(), f]));
@@ -45,7 +45,7 @@ function makeJob(d, oldM, newM) {
   const targets = new Map(next.map(f => [f.filename, f.sha_content]));
   const { layout, retained, existing } = layoutOps.classify(old, next);
   // No in-place instruction may depend on a source that could already be moved on restart.
-  const plan = buildPlan({files: retained}, {files: existing});
+  const plan = buildPlan({files: retained}, {files: existing}, rebuild, rebuildGood);
   check(!plan.deleted.length, fail);
   const downloads = new Map();
   for (const row of layout) if (row.kind === 'added')
@@ -184,7 +184,14 @@ function checkRecovery(g) {
 }
 function identityOf({jobs,witnesses}) {
   return JSON.stringify(layoutOps.manifestChecks(jobs,witnesses)
-    .map(j=>[j.d.id,j.d.old,j.d.target,j.sourceHash,j.targetHash,...(j.restored?.length?[j.restored]:[])]));
+    .map(j=>{
+      const row=[j.d.id,j.d.old,j.d.target,j.sourceHash,j.targetHash];
+      if(j.restored?.length||j.rebuild?.length){
+        row.push(j.restored||[]);
+        if(j.rebuild?.length)row.push(j.rebuild);
+      }
+      return row;
+    }));
 }
 // Accounting never authorizes a write. Recovery still validates the plan,
 // authenticates manifests and checks all final hashes before commit.
@@ -257,6 +264,9 @@ async function verifyOld(g, jobs, step) {
   for (const j of jobs)
     for (const f of j.plan.files) {
       const p = confined(g.root, f.filename);
+      // Rebuild files are overwritten completely from downloaded target
+      // chunks; their untrusted old bytes are never read or hashed as source.
+      if (f.rebuild) { f.complete = false; continue; }
       const actual=await digest(p, (n) => step?.(n, j.d, f.filename));
       f.complete=false;
       if(actual===f.previous)continue;
@@ -272,7 +282,14 @@ async function verifyOld(g, jobs, step) {
     }
 }
 function cacheFile(g, j, op) {
-  return path.join(g.work, String(j.d.id), op.sha + '.chunk');
+  const known=j.cachePaths?.get(op.sha);
+  if (known) return known;
+  const work=path.join(g.work, String(j.d.id), op.sha + '.chunk');
+  if (fs.existsSync(work)) return work;
+  // A Steam-delivered chunk (steamapps/content) can be the cache directly:
+  // cached() still verifies its size and SHA-1 before anything uses it.
+  const steam=g.apps && path.join(g.apps,'content',APP+'_'+j.d.id+'_'+op.sha+'.chunk');
+  return steam && fs.existsSync(steam) ? steam : work;
 }
 function cached(g, j, op) {
   const p = cacheFile(g, j, op);
@@ -280,15 +297,15 @@ function cached(g, j, op) {
   const b = fs.readFileSync(p);
   return sha(b) === op.sha ? b : null;
 }
-// Flush and rename outside the main event loop. Never expose partial data
-// to a subsequent scan or allow writing game files before all flushes finish.
+// Write and rename outside the main event loop. A cached block is used only
+// after cached() verifies its size and SHA-1, so a block lost in a crash is
+// simply fetched again: do not fsync every downloaded block here.
 async function storeChunk(file,bytes) {
   const temp=file+'.'+crypto.randomUUID()+'.tmp';
   const handle=await fs.promises.open(temp,'wx');
   try {
     try {
       await handle.writeFile(bytes);
-      await handle.sync();
     } finally { await handle.close(); }
     await fs.promises.rename(temp,file);
   } catch(err) {
@@ -471,14 +488,28 @@ async function writeJob(g, j, fetch, step, recover, guard, shared, remaining = d
       }
     }
     const complete = new Set(j.plan.files.filter(f=>f.complete).map(f=>f.filename.toLowerCase()));
-    for (const s of steps) {
+    // Up to four blocks of look-ahead: while the guard is writing a block,
+    // read and SHA-1 check the next ones. A read is only started when it
+    // cannot observe the write in flight: a source range that overlaps the
+    // block just sent to the guard stops the look-ahead there. A stash step
+    // is a barrier too: its fromStash users need the stash.put performed
+    // when that step itself runs. Step order never changes; recovery stays
+    // sequential.
+    const overlaps=(a,b)=>a.file.toLowerCase()===b.file.toLowerCase() &&
+      a.offset<b.offset+b.len && b.offset<a.offset+a.len;
+    const ahead=new Map();
+    const LOOKAHEAD=4;
+    for (let index=0; index<steps.length; index++) {
+      const s = steps[index];
       const o = s.op;
+      const pre = ahead.get(index) || null;
+      ahead.delete(index);
       if(complete.has(o.file)){
         if(!s.stash)step(o.len,j.d,o.file);
         continue;
       }
       if (s.stash) {
-        const b = await readAt(await get(o.src.file), o.src.offset, o.len);
+        const b = pre && pre.data ? pre.data : await readAt(await get(o.src.file), o.src.offset, o.len);
         if (b.length === o.len && sha(b) === o.sha) {
           journal?.protect(o,b);
           stash.put(s,b);
@@ -496,8 +527,10 @@ async function writeJob(g, j, fetch, step, recover, guard, shared, remaining = d
         step(o.len, j.d, o.file);
         continue;
       }
+      if (pre && pre.error) throw pre.error;
       let b;
-      if (o.type === 'download') b = cached(g, j, o);
+      if (pre && pre.data) b = pre.data;
+      else if (o.type === 'download') b = cached(g, j, o);
       else if (s.fromStash) b = stash.take(o);
       else {
         b = await readAt(await get(o.src.file), o.src.offset, o.len);
@@ -511,7 +544,37 @@ async function writeJob(g, j, fetch, step, recover, guard, shared, remaining = d
       }
       await checkpoint(0);
       if(overlap&&!s.fromStash)journal?.protect(o,b);
-      await writer.write(o.file, o.offset, b);
+      const flight = writer.write(o.file, o.offset, b);
+      if (!recover) {
+        let j = index + 1;
+        while (j < steps.length && j <= index + LOOKAHEAD) {
+          if (ahead.has(j)) { j++; continue; }
+          const ns = steps[j], no = ns.op;
+          if (complete.has(no.file)) { j++; continue; }
+          if (ns.fromStash) {
+            try {
+              const data = stash.take(no);
+              if (data) ahead.set(j, { data });
+            } catch (e) { ahead.set(j, { error: e }); break; }
+            j++; continue;
+          }
+          if (no.type === 'download') {
+            try { ahead.set(j, { data: cached(g, j, no) }); } catch {}
+            j++; continue;
+          }
+          if (!no.src) break;
+          if (overlaps({ file: o.file, offset: o.offset, len: o.len }, no.src)) break;
+          const entry = { data: null };
+          try {
+            const buf = await readAt(await get(no.src.file), no.src.offset, no.len);
+            if (buf.length === no.len && sha(buf) === no.sha) entry.data = buf;
+          } catch {}
+          ahead.set(j, entry);
+          j++;
+          if (ns.stash) break;
+        }
+      }
+      await flight;
       journal?.retire(o,s.fromStash||overlap);
       await checkpoint(b.length);
       step(o.len, j.d, o.file);

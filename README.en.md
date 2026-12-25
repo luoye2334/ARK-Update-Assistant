@@ -13,6 +13,56 @@ In the demo below, the assistant downloads **1.70 GiB** and writes **188 GiB** i
 > [!WARNING]
 > **Back up your saves first.** The assistant patches files in place without a complete rollback copy. Interruptions may require a Steam repair or a fresh download. We tested simulated downloads, patches and recovery in v0.8.1. A complete live patch has yet to be tested end to end.
 
+## Local v0.8.7 changes: per-chunk verification — download only bad chunks
+
+v0.8.6 treated a mismatched large file as wholly untrusted and forced every target chunk to download — a 1-byte change in a 190 GiB file still re-downloaded 190 GiB. v0.8.7 verifies chunks:
+
+- After the whole-file hash mismatches, `auditInstalled()` reads every old-manifest chunk of that file and checks SHA-1, producing the `good` chunk set.
+- `buildPlan(old,new,rebuild,rebuildGood)`: good old chunks may be `keep` (same offset + hash) or used as a `move` source (also by other files); bad chunks or chunks absent from `good` are always `download`. Other files cannot use unverified chunks.
+- If no good chunk remains (e.g. a localization patch repacked the whole pak), it falls back to downloading the whole file. The 0.8.6 in-place/keep-file behaviour, skipped `verifyOld`, full-file `verifyNew` and interruption recovery all remain; recovery does not persist `good` yet, so it conservatively falls back to full-file download.
+- Blocked prompts still show mismatch and missing counts/sizes.
+
+## Local v0.8.6 changes: rebuild damaged files in place (no deletion)
+
+- **No deletion:** confirming **Rebuild damaged files** no longer unlinks the mismatched files. It records their names and leaves them at their original paths; every target chunk is forced to download and overwrite the file in place. None of its old bytes are reused: its chunks are excluded from `oldChunks`, so other files cannot `move` from it.
+- **No double space:** rebuilt files no longer become `added`, so there is no extra full-file `grow`. In the 374.70 GiB screenshot case this class should drop from `cache + grow` (about two copies) to download cache + growth delta + margin.
+- **Complete prompt:** the blocked screen now lists both content-mismatch and missing-file counts/sizes (`s.rebuild.missing/missingBytes`).
+- **Interrupted recovery:** `started.json` now records the rebuild list (filename + old actual size) in its identity rows, so a rescan restores it instead of treating the damaged file as trusted old data.
+- All 0.8.5/0.8.4 self-check takeover, 0.8.3 download/write changes and the missing-file (`restored` → `added`) path remain.
+
+## Local v0.8.5 changes: 3301 / 3206 version-record mismatch
+
+- **Client 3301**: when the public `build` is not newer than the installed one (same or lower `buildid`), `TargetBuildID` disagrees, or the same build has changed depot manifests, the assistant no longer stops immediately. With `BytesDownloaded`/`BytesStaged` both zero, no downloading leftovers and ARK closed, it first runs the same local SHA-1 audit. Mismatched files still pause for the explicit **Rebuild damaged files** confirmation. Once the old files are verified/rebuilt, a changed public manifest is actionable even if buildid did not increase.
+- **Independent 3206**: the requirement that the public build must be greater than the installed build is removed. Any changed depot proceeds to planning; `verifyOld`/`verifyNew` still protect the write stage.
+- **Still refused**: no changed depots (build only), unreadable/missing manifests (several original 3301 causes), or an empty plan with no file operations (the remaining 3206 branch).
+- All 0.8.4 self-check takeover and 0.8.3 download/write changes remain.
+
+## Local v0.8.4 changes: self-check takeover
+
+The assistant no longer rejects solely from Steam's `StateFlags`. **When Steam has no actual download or staging progress** (`BytesDownloaded=0`, `BytesStaged=0`, no `downloading\2399830` leftovers):
+
+- **Post-verification 166 and other `FilesCorrupt` states:** the assistant verifies each changed depot's installed files against the old manifest itself. Files that do not match (usually changed by a localization patch or MOD) stop the scan with a count/size. After the user confirms **Rebuild damaged files**, 0.8.4/0.8.5 deleted them and rebuilt as missing files; **0.8.6 keeps them in place and overwrites every chunk from target downloads** (a missing `ArkAscended.exe` still goes through the missing-file path).
+- **Locked/update-started states without verification** (`16`, `1044`, `1046`, `1558`, etc.): when no transfer progress exists these enter the same local self-check. Progress still refuses takeover.
+- **States with staged/download progress are still refused** (`BytesStaged>0`, etc.). Steam has already touched the game files; let Steam finish.
+- **Readable diagnostics:** ARK-1109 now shows the `StateFlags` bit breakdown (for example `166 = UpdateRequired | FullyInstalled | FilesMissing | FilesCorrupt`), `BytesDownloaded` and `BytesStaged` in the message and feedback draft.
+
+See [self-check takeover notes](docs/SELF-CHECK.md) (Chinese). All 0.8.3 download-pipeline and write changes remain.
+
+## Local v0.8.3 changes
+
+This version is based on v0.8.1 R2 with local performance changes only (not an upstream release):
+
+- **Client download pipeline**　A freed slot is refilled immediately instead of waiting until only `window-9` chunks remain. The one-chunk probe, 18→27→36 growth, shrink-to-9 on slow delivery and 45 s retry are unchanged.
+- **No chunk copy**　A Steam-delivered `steamapps\content\…chunk` verified by SHA-1 is used as the cache directly (`cacheFile()` falls back to it); cleanup removes it after success.
+- **Fewer steam.exe calls**　The `+download_chunk` batch cap rose from 9 to 36; freed slots are sent together in one call.
+- **Download cache**　Cached download chunks are no longer fsynced one by one; `cached()` still verifies SHA-1 when reading, so a damaged chunk is fetched again.
+- **Write look-ahead**　The in-place write look-ahead window grew from 1 to 4 blocks (it stops at an overlapping source range or a stash barrier); step order is unchanged.
+- **Write channel**　The 16-byte header and its block data are sent to the write-guard process in one pipe write.
+- **Recovery journal**　Journal blocks are no longer fsynced one by one.
+- **SHA-1**　Whole-block SHA-1 uses Node 24's `crypto.hash()`.
+
+See [write performance notes](docs/WRITE-PERFORMANCE.md) (Chinese).
+
 ## What’s new in v0.8.1 R2
 
 Finish any active update before extracting the new ZIP to a separate folder.
@@ -87,8 +137,8 @@ You can also close ARK and use **Back up saves** without signing in. Each backup
 | `ARK-3301 / 3302 / 3304 / 3306` | Check the Steam session, local manifests and Downloads. Try independent downloads if the client cannot supply required data. |
 | `ARK-3303 / 3305` | Check for changed records, staged files or a Steam client that has not exited. Rescan once Steam has stopped writing. |
 | `ARK-3307 / 3308` | For 3307, leave Steam closed and switch to independent downloads for repair data. For 3308, verify the installation in Steam because the recovery plan no longer matches. |
-| `ARK-1109` · 54 or 566 | Close ARK and scan in client mode first. If still blocked, back up saves, check free space, then right-click ARK in Steam → Properties → Installed Files → Verify integrity of game files. Wait for repairs and rescan. Leave StateFlags intact. |
-| `ARK-1109` · 1044 or 1046 | Pause the ARK update in Steam and wait for disk activity to finish. For 1556 or 1558 in independent mode, keep the update paused and exit Steam completely. Let Steam finish if files have already been staged. |
+| `ARK-1109` · 166 or other flags containing 128 | Close ARK, make sure Steam is not downloading or staging (`BytesDownloaded` and `BytesStaged` are both 0), then rescan. v0.8.6 verifies old files itself: when mismatches are found, select **Rebuild damaged files** to keep each file in place, download every target chunk and overwrite it (no deletion, no extra full-file grow; reapply any localization patch). If data is already staged, let Steam finish. |
+| `ARK-1109` · 54 / 566 / 1044 / 1046 / 1558 | Close ARK and rescan in client mode. v0.8.4 self-checks and takes over when `BytesDownloaded` and `BytesStaged` are both 0 with no downloading leftovers. If still blocked, staged/download progress or a running Steam is usually the cause; let Steam finish when progress exists. Leave StateFlags intact. |
 | `ARK-1002` or `ARK-4001` | If ArkAscended.exe is missing or an original file fails verification, open **Check installation**. Check free space and quarantine history, then verify files in Steam. This can start a download. Avoid replacing the executable. |
 | Sign-in timeout or `NET_ACCESS` | Check mobile approval, network or firewall rules as indicated. You can sign in to desktop Steam and switch to client mode. A successful network test cannot guarantee sign-in. |
 | Slow client downloads | Outstanding chunks count requests submitted to Steam and awaiting verification. Check Steam region and bandwidth settings. During downloads you can cancel, wait for the task to stop, switch to independent mode and exit Steam. Never interrupt writes. |
@@ -114,14 +164,13 @@ You can also close ARK and use **Back up saves** without signing in. Each backup
 
 This project is still in development. Your experience helps me decide what to fix next. If the assistant helped you, I’d love to hear how it went. You can also star the project on GitHub.
 
-- **QQ group `1137902602`** for usage questions and sharing your experience.
-- **[GitHub Issues](https://github.com/Sylvanysc/ARK-Update-Assistant/issues/new)** for reproducible bugs. Select **Report a problem** in the footer to preview the details before opening GitHub. Include the version, steps, update stage and exact error code, including the `HTTP` or `Steam EResult` prefix.
+- **[GitHub Issues](https://github.com/luoye2334/ARK-Update-Assistant/issues/new)** for reproducible bugs. Select **Report a problem** in the footer to preview the details before opening GitHub. Include the version, steps, update stage and exact error code, including the `HTTP` or `Steam EResult` prefix.
 
 Keep sign-in QR codes, verification codes, tokens, console links, saves, full configuration files and raw logs private.
 
 ## Technical reference
 
-[Write protection and manifest checks (Chinese)](docs/HARDENING.md) · [File changes and recovery (Chinese)](docs/STRUCTURAL.md) · [v0.8.1 release notes](docs/RELEASE.md)
+[Write protection and manifest checks (Chinese)](docs/HARDENING.md) · [File changes and recovery (Chinese)](docs/STRUCTURAL.md) · [Release notes](docs/RELEASE.md) · [Local write performance changes (Chinese, not upstream)](docs/WRITE-PERFORMANCE.md) · [Self-check takeover (v0.8.4, Chinese, not upstream)](docs/SELF-CHECK.md)
 
 <details>
 <summary>Disk space, file handling and local data</summary>

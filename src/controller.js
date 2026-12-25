@@ -10,7 +10,7 @@ const scratch = require('./stash');
 const layout = require('./layout');
 const desktop=require('./desktop'), recovery=require('./recovery');
 const online = require('./online');
-const { version, diagnostic } = require('./diagnostics');
+const { version, diagnostic, describeFlags } = require('./diagnostics');
 const network = require('./network');
 const backups = require('./backup');
 const health = require('./mod-health');
@@ -58,7 +58,9 @@ function create(profile = require('./profile').profile(), locale = windowsLangua
     log('网络设置已保存 · ' + s.network.label);
   }
   refreshRoute();
-  let g, plan, ctx, inspection, selected, preview;
+let g, plan, ctx, inspection, selected, preview;
+let takeover = false, pendingRebuild = null, rebuildSelection = null;
+let rebuildGoodSelection = null, resumingSaved = false;
   const api = { state: s, action, configure, syncMetrics };
   let nextRead=0;
   function syncMetrics() {
@@ -174,8 +176,9 @@ function create(profile = require('./profile').profile(), locale = windowsLangua
     s.qr = null;
     s.authorized = false;
   }
-  async function scan(reuseStatus = false) {
+  async function scan(reuseStatus = false, keepTakeover = false) {
     reset();
+    if (!keepTakeover) { takeover = false; resumingSaved = false; pendingRebuild = null; rebuildSelection = null; rebuildGoodSelection = null; delete s.rebuild; delete s.rebuilt; }
     preview = null;
     s.history = null;
     s.alert = '';
@@ -228,20 +231,107 @@ function create(profile = require('./profile').profile(), locale = windowsLangua
       free: g.free,
       depots: g.depots.map((d) => ({ ...d })),
     };
+    s.stateInfo = {
+      text: 'StateFlags ' + g.flags + ' (' + describeFlags(g.flags) + ')' +
+        ' · BytesDownloaded ' + (g.downloadedBytes || 0) + ' · BytesStaged ' + (g.stagedBytes || 0),
+      flags: g.flags,
+      downloaded: g.downloadedBytes || 0,
+      staged: g.stagedBytes || 0,
+      emptyTransfer: g.emptyTransfer === true,
+    };
     L.installPath(g.root, true);
     s.gameRoot = g.root;
     if (s.mode==='client') {
-      g.reconcile=[54,566].includes(g.flags) && g.emptyTransfer===true && !s.steam.game;
-      online.eligible(g,false,g.reconcile);
-      const result=desktop.discover(g);
+      if(!takeover && g.interrupted){
+        try{
+          const rows=JSON.parse(fs.readFileSync(path.join(g.work,'started.json'),'utf8'));
+          if(Array.isArray(rows)&&rows.some(r=>
+            (Array.isArray(r[5])&&r[5].length)||(Array.isArray(r[6])&&r[6].length))){
+            takeover=true;
+            resumingSaved=true;
+          }
+        }catch{ /* normal validation reports malformed markers */ }
+      }
+      if(takeover){
+        g.reconcile=true; g.takeover=true; g.localAudited=true;
+        if(rebuildSelection)g.rebuild=rebuildSelection;
+        if(rebuildGoodSelection)g.rebuildGood=rebuildGoodSelection;
+        online.eligible(g,false,true,true,resumingSaved);
+      }else{
+        g.reconcile=[54,566].includes(g.flags) && g.emptyTransfer===true && !s.steam.game;
+        let allowed=true;
+        try{ online.eligible(g,false,g.reconcile); }
+        catch(e){
+          if(e.code!=='ARK-1109' || !online.takeoverEligible(g) || s.steam.game)throw e;
+          allowed=false;
+        }
+        if(!allowed){
+          desktop.stable(g);
+          phase('scan','正在核对已安装文件与旧版清单（可能需要几分钟）…');
+          const audit=await desktop.auditInstalled(g,async()=>{},(done,total)=>{
+            s.message='正在核对已安装文件… '+(total?Math.floor(done*100/total):0)+'%';
+            s.time=Date.now();
+          });
+          if(audit.mismatch.length){
+            pendingRebuild={g,...audit};
+            const bytes=audit.mismatch.reduce((n,x)=>n+(x.actualSize??x.f.size),0);
+            const missingBytes=audit.missing.reduce((n,x)=>n+x.f.size,0);
+            s.rebuild={count:audit.mismatch.length,bytes,missing:audit.missing.length,missingBytes};
+            s.diagnostic=diagnostic('scan',{code:'ARK-1109'});
+            return phase('blocked','发现 '+audit.mismatch.length+' 个内容不一致的文件（'+(bytes/2**20).toFixed(1)+' MiB）'+
+              (audit.missing.length?'，另有 '+audit.missing.length+' 个缺失文件（'+(missingBytes/2**20).toFixed(1)+' MiB）':'')+
+              '。可点「重建受损文件」：不一致文件保留原位，用目标版本整块重新下载并覆盖，不再另占一份新文件空间；缺失文件照常补齐。');
+          }
+          takeover=true; g.reconcile=true; g.takeover=true; g.localAudited=true;
+          online.eligible(g,false,true,true);
+        }
+      }
+      let result;
+      try{ result=desktop.discover(g); }
+      catch(err){
+        // A version/depot-manifest mismatch (ARK-3301) is not proof that the
+        // installed files are bad. Audit them first; only then allow a plan
+        // even though public buildid is not newer than the installed one.
+        if(err.code!=='ARK-3301' || !g.emptyTransfer || s.steam.game || g.interrupted)throw err;
+        if(!g.localAudited){
+          desktop.stable(g);
+          phase('scan','Steam 版本记录与公开清单不一致，正在核对已安装文件…');
+          let audit;
+          try{
+            audit=await desktop.auditInstalled(g,async()=>{},(done,total)=>{
+              s.message='正在核对已安装文件… '+(total?Math.floor(done*100/total):0)+'%';
+              s.time=Date.now();
+            });
+          }catch{ throw err; }
+          if(audit.mismatch.length){
+            pendingRebuild={g,...audit};
+            const bytes=audit.mismatch.reduce((n,x)=>n+(x.actualSize??x.f.size),0);
+            const missingBytes=audit.missing.reduce((n,x)=>n+x.f.size,0);
+            s.rebuild={count:audit.mismatch.length,bytes,missing:audit.missing.length,missingBytes};
+            s.diagnostic=diagnostic('scan',{code:'ARK-3301'});
+            return phase('blocked','Steam 的版本/清单记录不一致；本地核对发现 '+audit.mismatch.length+' 个内容不一致的文件（'+(bytes/2**20).toFixed(1)+' MiB）'+
+              (audit.missing.length?'，另有 '+audit.missing.length+' 个缺失文件（'+(missingBytes/2**20).toFixed(1)+' MiB）':'')+
+              '。可点「重建受损文件」：不一致文件保留原位，用公开版本整块重新下载并覆盖，不再另占一份新文件空间；缺失文件照常补齐。');
+          }
+          g={...g,localAudited:true};
+        }
+        g={...g,allowMismatch:true};
+        result=desktop.discover(g);
+      }
       if(result.current)return phase('current','本机 Steam 缓存与已安装版本一致。可切换独立下载在线核对。');
       g=result.g;
       plan=result.plan;
+      const adjusted=g.allowMismatch===true;
       if(g.reconcile)s.reconcile={missing:plan.jobs.reduce((n,j)=>n+(j.restored?.length||0),0)};
+      const rebuildCount=plan.jobs.reduce((n,j)=>n+(j.rebuild?.length||0),0);
+      if(takeover)s.rebuilt={count:(s.reconcile?.missing||0)+rebuildCount,missing:s.reconcile?.missing||0,rebuild:rebuildCount};
       s.install.target=g.target;
       s.prep.target=s.prep.pending=s.prep.manifests=true;
-      if(await showPlan()) phase('ready',s.recovery?'发现未完成的写入。确认后将核验缓存并恢复更新。':
-        '使用已登录的 Steam 下载，无需再次扫码。请暂停 Steam 中的 ARK 更新并退出游戏。');
+      const ready=s.recovery?'发现未完成的写入。确认后将核验缓存并恢复更新。':
+        '使用已登录的 Steam 下载，无需再次扫码。请暂停 Steam 中的 ARK 更新并退出游戏。';
+      if(await showPlan()) phase('ready',takeover?
+        '已核对本地文件：'+(s.rebuilt?.count||0)+' 个受损或缺失文件将处理（受损文件原位覆盖、不删除），其余文件照旧复用。'+ready:
+        adjusted?'已核对本地文件，将按公开清单修正版本记录与文件。'+ready:ready);
       return;
     }
     if (s.mode==='online') {
@@ -737,6 +827,37 @@ function create(profile = require('./profile').profile(), locale = windowsLangua
       void task(async () => {
         await delay(50);
         await scan();
+      });
+      return;
+    }
+    if (key === 'rebuild-damaged') {
+      check(!s.noticeRequired, '请先阅读安全声明');
+      check(s.phase === 'blocked' && pendingRebuild && s.rebuild, '没有可重建的受损文件');
+      void task(async () => {
+        const pending = pendingRebuild;
+        check(!L.client().game, '请先退出游戏，再重建受损文件。');
+        desktop.stable(pending.g);
+        phase('scan','正在为受损文件生成原位重建计划…');
+        const rebuild=new Map(),rebuildGood=new Map();
+        for (const {d,f,good} of pending.mismatch) {
+          const p = L.confined(pending.g.root, f.filename);
+          let st;
+          try { st = L.installPath(p); } catch(e) { if (e.code === 'ENOENT') continue; throw e; }
+          const names=rebuild.get(d.id)||new Map();
+          names.set(f.filename.toLowerCase(),st.size);
+          rebuild.set(d.id,names);
+          if(good instanceof Set && good.size){
+            const per=rebuildGood.get(d.id)||new Map();
+            per.set(f.filename.toLowerCase(),good);
+            rebuildGood.set(d.id,per);
+          }
+        }
+        pendingRebuild = null;
+        rebuildSelection=rebuild.size?rebuild:null;
+        rebuildGoodSelection=rebuildGood.size?rebuildGood:null;
+        takeover = true;
+        delete s.rebuild;
+        await scan(false, true);
       });
       return;
     }

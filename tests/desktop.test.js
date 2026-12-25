@@ -147,6 +147,96 @@ test('Steam restarts mid-patch: no commit and retry uses durable chunks',async t
   await run('scan');assert(s.recovery);await run('start');await run('confirm-skip');
   assert.equal(s.phase,'finished',s.message);assert.equal(sent.length,2);
 });
+test('166 after a bad Steam verification rebuilds only the mismatched file after explicit confirmation',async t=>{
+  const {s,run,root,file,text,sent}=fixture(t);
+  fs.writeFileSync(file,text.replace('"StateFlags" "518"','"StateFlags" "166"'));
+  fs.writeFileSync(path.join(root,'dlc.bin'),'ZZZ'); // same size, as a localization patch would do
+  await run('scan');
+  assert.equal(s.phase,'blocked',s.message);
+  assert.equal(s.diagnostic.code,'ARK-1109');
+  assert.deepEqual(s.rebuild,{count:1,bytes:3,missing:0,missingBytes:0});
+  assert.match(s.stateInfo.text,/FilesMissing \| FilesCorrupt/);
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'ZZZ');
+  await run('rebuild-damaged');
+  assert.equal(s.phase,'ready',s.message);
+  assert.equal(s.rebuilt.count,1);
+  // Rebuild keeps the damaged file in place and overwrites it from downloaded chunks.
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'ZZZ');
+  await run('start');assert.equal(s.phase,'review',s.message);
+  await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(fs.readFileSync(path.join(root,main),'utf8'),'XYZ');
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'JKL');
+  assert.equal(L.parse(fs.readFileSync(file,'utf8')).flags,4);
+  assert.equal(sent.length,2);
+});
+for(const flag of [1044,1046])test('empty-transfer '+flag+' is taken over only after local verification',async t=>{
+  const {s,run,file,text,root}=fixture(t);
+  fs.writeFileSync(file,text.replace('"StateFlags" "518"','"StateFlags" "'+flag+'"'));
+  await run('scan');assert.equal(s.phase,'ready',s.message);
+  assert.match(s.stateInfo.text,/UpdateStarted/);
+  await run('start');await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(L.parse(fs.readFileSync(file,'utf8')).flags,4);
+  assert.equal(fs.readFileSync(path.join(root,main),'utf8'),'XYZ');
+});
+test('update-started flags with transfer progress are still refused',async t=>{
+  const {s,run,file,text}=fixture(t);
+  fs.writeFileSync(file,text.replace('"StateFlags" "518"','"StateFlags" "1044"')
+    .replace('"BytesDownloaded" "0"','"BytesDownloaded" "5"'));
+  await run('scan');
+  assert.equal(s.diagnostic.code,'ARK-1109');
+  assert.match(s.message,/已启动更新并锁定安装/);
+  assert.equal(s.rebuild,undefined);
+});
+test('166 with a missing executable uses self-check and restores it instead of failing detection',async t=>{
+  const {s,run,root,file,text}=fixture(t);
+  fs.unlinkSync(path.join(root,main));
+  t.mock.method(L,'locate',opts=>native({...opts,steam:path.dirname(path.dirname(file))}));
+  fs.writeFileSync(file,text.replace('"StateFlags" "518"','"StateFlags" "166"'));
+  await run('scan');assert.equal(s.phase,'ready',s.message);
+  assert.equal(s.rebuilt.count,1);
+  await run('start');await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(fs.readFileSync(path.join(root,main),'utf8'),'XYZ');
+});
+test('3301 same-build manifest change is self-checked, allowed and repaired',async t=>{
+  const {s,run,file,text,root}=fixture(t);
+  fs.writeFileSync(file,text.replace('"buildid" "10" "TargetBuildID" "11"','"buildid" "11" "TargetBuildID" "11"'));
+  await run('scan');assert.equal(s.phase,'ready',s.message);
+  assert.match(s.message,/按公开清单修正版本记录/);
+  await run('start');await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(L.parse(fs.readFileSync(file,'utf8')).build,'11');
+  assert.equal(L.parse(fs.readFileSync(file,'utf8')).flags,4);
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'JKL');
+});
+test('3301 with same-build manifest change plus a damaged file asks for the rebuild confirmation',async t=>{
+  const {s,run,file,text,root}=fixture(t);
+  fs.writeFileSync(file,text.replace('"buildid" "10" "TargetBuildID" "11"','"buildid" "11" "TargetBuildID" "11"'));
+  fs.writeFileSync(path.join(root,'dlc.bin'),'ZZZ');
+  await run('scan');
+  assert.equal(s.phase,'blocked',s.message);
+  assert.equal(s.diagnostic.code,'ARK-3301');
+  assert.deepEqual(s.rebuild,{count:1,bytes:3,missing:0,missingBytes:0});
+  await run('rebuild-damaged');assert.equal(s.phase,'ready',s.message);
+  await run('start');await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'JKL');
+});
+test('an interrupted in-place rebuild keeps its rebuild list across recovery',async t=>{
+  const {s,run,root,file,text,work}=fixture(t);
+  fs.writeFileSync(file,text.replace('"StateFlags" "518"','"StateFlags" "166"'));
+  fs.writeFileSync(path.join(root,'dlc.bin'),'ZZZ');
+  const write=E.writeJob;
+  t.mock.method(E,'writeJob',write);
+  await run('scan');assert.equal(s.phase,'blocked',s.message);
+  await run('rebuild-damaged');assert.equal(s.phase,'ready',s.message);
+  E.writeJob.mock.mockImplementationOnce(async()=>{throw Error('power loss');});
+  await run('start');await run('confirm-skip');assert.equal(s.phase,'error');
+  assert(fs.existsSync(path.join(work,'started.json')));
+  await run('scan');assert.equal(s.phase,'ready',s.message);
+  assert(s.recovery);
+  assert.equal(s.rebuilt.rebuild,1);
+  await run('start');assert.equal(s.phase,'review',s.message);
+  await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(fs.readFileSync(path.join(root,'dlc.bin'),'utf8'),'JKL');
+});
 test('restart between cyclic moves uses the journal when the source has been overwritten',async t=>{
   const {root,work}=fixture(t);
   const name='cycle.bin',file=path.join(root,name);
@@ -211,27 +301,24 @@ test('client probes one chunk, pipelines batches, cancels safely and resumes onl
   await assert.rejects(run,/cancel/);assert.equal(sent.length,1);assert.equal(sent[0].length,1);
   done=0;cancelled=false;
   await run();
-  assert.deepEqual(sent.map(batch=>batch.length),[1,1,9,9,9,8]);
+  assert.deepEqual(sent.map(batch=>batch.length),[1,1,18,17]);
   assert.equal(new Set(sent.flat()).size,37);assert.equal(network,37*128);assert.equal(done,37*128);
-  assert(Math.max(...windows)<=36);assert.deepEqual(fs.readdirSync(content),[]);
+  assert(Math.max(...windows)<=36);assert.equal(fs.readdirSync(content).length,37);
 });
 
-test('delayed Steam delivery refills a bounded queue and persists chunks in parallel',async t=>{
+test('delayed Steam delivery refills a bounded queue as soon as slots free',async t=>{
   const {get,content}=fixture(t),g=get(),d=g.depots[0],downloads=new Map(),files=new Map();
   for(let i=0;i<92;i++){
     const value=Buffer.alloc(256,i),sha=L.sha(value);
     files.set(sha,value);downloads.set(sha,{sha,file:'large',compressed:128,len:256});
   }
-  const E=require('../src/engine'),store=E.storeChunk;
-  let outstanding=0,peak=0,now=0,received=0;
-  t.mock.method(E,'storeChunk',async(...args)=>{
-    peak=Math.max(peak,++outstanding);try{await store(...args);}finally{outstanding--;}
-  });
-  const queued=[],sent=new Set(),windows=[];
+  let now=0,received=0;
+  const queued=[],sent=new Set(),windows=[],batches=[];
   await downloader(g,[{downloads,d}],()=>received++,async()=>{},n=>windows.push(n),{
     now:()=>now, authenticate:async()=>{},send:async(_,args)=>{
       const batch=args.slice(4).filter((_,k)=>k%4===3);
-      assert(batch.length<=9);
+      assert(batch.length<=36);
+      batches.push(batch.length);
       for(const hash of batch){assert(!sent.has(hash));sent.add(hash);queued.push(hash);}
     },sleep:async ms=>{
       now+=ms;assert(now<10000);
@@ -239,9 +326,9 @@ test('delayed Steam delivery refills a bounded queue and persists chunks in para
         fs.writeFileSync(path.join(content,L.APP+'_'+d.id+'_'+hash+'.chunk'),files.get(hash));
     }
   });
-  assert.equal(received,92);assert.equal(peak,4);assert.equal(outstanding,0);
+  assert.equal(received,92);assert.equal(batches[0],1);assert.equal(batches[1],18);
   assert(Math.max(...windows)>16 && Math.max(...windows)<=36);
-  assert.equal(windows.at(-1),0);assert.deepEqual(fs.readdirSync(content),[]);
+  assert.equal(windows.at(-1),0);assert.equal(fs.readdirSync(content).length,92);
 });
 
 test('1002 tells a missing executable apart from an absent library',async t=>{
@@ -348,60 +435,51 @@ test('backup and confirm continues only after a verified snapshot; cancellation 
   assert.equal(snap.mock.callCount(),2);
 });
 
-test('first dispatch precedes scanning the cache tail and next commands overlap slow flushes',async t=>{
+test('a freed client slot is refilled immediately, without waiting for a batch to finish',async t=>{
   const {get,content}=fixture(t),g=get(),d=g.depots[0],downloads=new Map(),files=new Map();
-  for(let i=0;i<36;i++){
+  for(let i=0;i<30;i++){
     const data=Buffer.alloc(256,i),sha=L.sha(data);
     files.set(sha,data);downloads.set(sha,{sha,file:'large',compressed:128,len:256});
   }
-  const store=E.storeChunk, cached=E.cached;
-  let writes=0,overlap=false,checked=0,sends=0;
-  t.mock.method(E,'cached',(...args)=>{checked++;return cached(...args);});
-  t.mock.method(E,'storeChunk',async(...args)=>{
-    writes++;
-    try{await new Promise(r=>setTimeout(r,8));await store(...args);}finally{writes--;}
-  });
+  const queued=[],batches=[];let now=0;
   await downloader(g,[{downloads,d}],()=>{},async()=>{},()=>{},{
-    authenticate:async()=>{},send:async(_,args)=>{
-      if(!sends++)assert.equal(checked,1);
-      if(writes)overlap=true;
-      for(const hash of args.slice(4).filter((_,k)=>k%4===3))
-        fs.writeFileSync(path.join(content,L.APP+'_'+d.id+'_'+hash+'.chunk'),files.get(hash));
+    now:()=>now,authenticate:async()=>{},send:async(_,args)=>{
+      const batch=args.slice(4).filter((_,k)=>k%4===3);
+      batches.push(batch.length);queued.push(...batch);
+    },sleep:async ms=>{
+      now+=ms;
+      const hash=queued.shift();
+      if(hash)fs.writeFileSync(path.join(content,L.APP+'_'+d.id+'_'+hash+'.chunk'),files.get(hash));
     }
   });
-  assert(overlap);assert.equal(writes,0);assert.equal(sends,5);
-});
-test('a failed probe flush never enters the write stage',async t=>{
-  const {s,run,root,file,text}=fixture(t);
-  t.mock.method(E,'storeChunk',async()=>{throw Object.assign(Error('ENOSPC'),{code:'ENOSPC'});});
-  await run('scan');await run('start');await run('confirm-skip');
-  assert.equal(s.diagnostic.code,'ENOSPC');
-  assert.equal(fs.readFileSync(file,'utf8'),text);
-  assert.equal(fs.readFileSync(path.join(root,main),'utf8'),'AAA');
+  assert.deepEqual(batches.slice(0,2),[1,18]);
+  assert(batches.slice(2).length>0&&batches.slice(2).every(n=>n===1));
 });
 
-test('background flush error drains other writes before returning and leaves the install untouched',async t=>{
-  const {get,content,file,text}=fixture(t),g=get(),d=g.depots[0],downloads=new Map(),files=new Map();
-  for(let i=0;i<22;i++){
+test('client download uses the Steam content file in place instead of copying',async t=>{
+  const {get,content}=fixture(t),g=get(),d=g.depots[0],downloads=new Map(),files=new Map();
+  for(let i=0;i<3;i++){
     const data=Buffer.alloc(256,i),sha=L.sha(data);
     files.set(sha,data);downloads.set(sha,{sha,file:'large',compressed:128,len:256});
   }
-  const store=E.storeChunk;
-  let writes=0,peak=0,i=0;
-  t.mock.method(E,'storeChunk',async(...args)=>{
-    peak=Math.max(peak,++writes);const n=i++;
-    try{
-      if(n===1)throw Object.assign(Error('disk full'),{code:'ENOSPC'});
-      await new Promise(r=>setTimeout(r,12));await store(...args);
-    }finally{writes--;}
-  });
-  await assert.rejects(downloader(g,[{downloads,d}],()=>{},async()=>{},()=>{},{
-    authenticate:async()=>{},send:async(_,args)=>{
+  let stores=0;
+  t.mock.method(E,'storeChunk',async()=>{stores++;throw Error('must not copy');});
+  const job={downloads,d};
+  await downloader(g,[job],()=>{},async()=>{},()=>{},{
+    authenticate:async()=>{},sleep:async()=>{},
+    send:async(_,args)=>{
       for(const hash of args.slice(4).filter((_,k)=>k%4===3))
         fs.writeFileSync(path.join(content,L.APP+'_'+d.id+'_'+hash+'.chunk'),files.get(hash));
     }
-  }),{code:'ENOSPC'});
-  assert(peak>1);assert.equal(writes,0);assert.equal(fs.readFileSync(file,'utf8'),text);
+  });
+  assert.equal(stores,0);
+  for(const op of downloads.values()){
+    const file=E.cacheFile(g,job,op);
+    assert.equal(path.dirname(file),content);
+    assert.deepEqual(E.cached(g,job,op),files.get(op.sha));
+  }
+  E.cleanup(g,[job]);
+  assert.equal(fs.readdirSync(content).length,0);
 });
 test('client restores a missing executable only with matching locked state and manifests',async t=>{
   const {root,file,s,run}=missingState(t,566);

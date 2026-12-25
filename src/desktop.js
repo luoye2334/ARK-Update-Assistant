@@ -67,29 +67,47 @@ function repairSelection(g){
   try{
     if(L.plain(marker).size>16*1024**2)throw problem(3308);
     const rows=JSON.parse(fs.readFileSync(marker,'utf8'));
-    return new Map(rows.filter(r=>Array.isArray(r[5])).map(r=>[r[0],new Set(r[5])]));
+    const restored=new Map(),rebuild=new Map();
+    for(const r of rows){
+      if(Array.isArray(r[5])&&r[5].length)restored.set(r[0],new Set(r[5]));
+      if(Array.isArray(r[6])&&r[6].length){
+        const files=new Map();
+        for(const item of r[6])if(Array.isArray(item))files.set(String(item[0]).toLowerCase(),item[1]);
+        rebuild.set(r[0],files);
+      }
+    }
+    return {restored,rebuild};
   }catch{throw problem(3308);}
 }
 function repairJob(g,d,prev,dest,selection,audit){
   const old=prev.files.filter(f=>!(f.flags&64));
   const current=new Map(dest.files.filter(f=>!(f.flags&64)).map(f=>[f.filename,f]));
+  const rebuild=g.rebuild?.get(d.id)||selection?.rebuild?.get(d.id)||null;
+  const rebuildGood=g.rebuildGood?.get(d.id)||null;
   const restored=[];
   for(const f of old){
     const next=current.get(f.filename);
     if(!next)continue;
+    // Keep this file in place. E.makeJob receives the rebuild map and forces
+    // every target chunk to be downloaded, never reusing its damaged bytes.
+    if(rebuild?.has(f.filename.toLowerCase()))continue;
     const file=L.confined(g.root,f.filename);
-    if(selection ? selection.get(d.id)?.has(f.filename) : !fs.lstatSync(file,{throwIfNoEntry:false})){
+    const selected=selection?.restored?.get(d.id);
+    if(selection ? !!selected?.has(f.filename) : !fs.lstatSync(file,{throwIfNoEntry:false})){
       restored.push(f.filename);
     }else if(f.size===next.size && f.sha_content===next.sha_content){
       audit.push({name:f.filename,hash:f.sha_content,size:f.size,d});
     }
   }
   const added=new Set(restored);
-  const job=E.makeJob(d,{...prev,files:prev.files.filter(f=>!added.has(f.filename))},dest);
+  const job=E.makeJob(d,{...prev,files:prev.files.filter(f=>!added.has(f.filename))},dest,rebuild,rebuildGood);
   // Never turn a missing file into a rename or a deletion.
   const additions=new Set(job.layout.filter(r=>r.kind==='added').map(r=>r.to));
   if(restored.some(n=>!additions.has(n)))throw problem(3308);
   job.restored=restored;
+  const rebuilt=job.plan.files.filter(f=>f.rebuild)
+    .map(f=>[f.filename,f.oldSize]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+  if(rebuilt.length)job.rebuild=rebuilt;
   job.sourceHash=P.fingerprint(prev);
   return job;
 }
@@ -107,13 +125,70 @@ async function verifyUnchanged(g,plan,step,gate){
       {code:'ARK-4001',failedFile:path.win32.basename(f.name)});
   }
 }
+async function goodChunks(file,spec,actualSize,gate=async()=>{}){
+  const good=new Set();
+  let handle;
+  try{ handle=await fs.promises.open(file,'r'); }catch{ return good; }
+  try{
+    let buf=null;
+    for(const c of spec.chunks){
+      if(c.offset+c.cb_original>actualSize)continue;
+      if(!buf||buf.length<c.cb_original)buf=Buffer.allocUnsafe(c.cb_original);
+      const view=buf.subarray(0,c.cb_original);
+      const {bytesRead}=await handle.read(view,0,view.length,c.offset);
+      if(bytesRead===view.length && L.sha(view)===c.sha)good.add(c.sha);
+      await gate();
+    }
+  }finally{ await handle.close(); }
+  return good;
+}
+// The assistant's own read-only verification of the installed build. It is
+// only used for blocked Steam states that have no transfer progress. For a
+// mismatched file, goodChunks() identifies the chunks that still match the
+// installed manifest; only the remaining chunks have to be downloaded.
+async function auditInstalled(g, gate=async()=>{}, progress=()=>{}){
+  const {changed}=module.exports.targets(g);
+  const lists=[];
+  let total=0;
+  for(const d of changed){
+    const prev=load(g,d.id,d.old);
+    const files=prev.files.filter(f=>!(f.flags&64));
+    for(const f of files)total+=f.size;
+    lists.push({d,files});
+  }
+  const mismatch=[],missing=[];
+  let done=0;
+  progress(0,total);
+  for(const {d,files} of lists){
+    for(const f of files){
+      await gate();
+      const p=L.confined(g.root,f.filename);
+      let st;
+      try{ st=L.installPath(p); }
+      catch(e){ if(e.code==='ENOENT'){missing.push({d,f});continue;} throw e; }
+      if(st.size!==f.size){
+        mismatch.push({d,f,actualSize:st.size,good:await goodChunks(p,f,st.size,gate)});
+        done+=f.size;progress(done,total);continue;
+      }
+      const actual=await E.digest(p,async n=>{
+        done+=n;progress(done,total);await gate();
+      });
+      if(actual!==f.sha_content)
+        mismatch.push({d,f,good:await goodChunks(p,f,st.size,gate)});
+    }
+  }
+  return {changed,mismatch,missing,total};
+}
 function discover(g){
   const {build,changed}=module.exports.targets(g);
-  if(BigInt(build)<BigInt(g.build) || (g.pending && g.target!==g.build && g.target!==build))throw problem(3301);
+  // allowMismatch is set by the controller only after its own SHA-1 audit of
+  // the installed files (and, when needed, the explicit damaged-file rebuild).
+  // A changed manifest is then actionable even if buildid did not increase.
+  if(!g.allowMismatch && (BigInt(build)<BigInt(g.build) || (g.pending && g.target!==g.build && g.target!==build)))throw problem(3301);
   const next={...g,target:build,work:path.join(path.dirname(g.work),g.build+'-'+build)};
   E.checkRecovery(next);
   if(build===g.build && !changed.length && !g.pending && g.flags===4 && !g.interrupted)return {current:true};
-  if(!changed.length || build===g.build)throw problem(3301);
+  if(!changed.length || (build===g.build && !g.allowMismatch))throw problem(3301);
   if(!g.emptyTransfer)throw problem(3303);
   stable(g);
   const audit=[],selection=g.reconcile?repairSelection(next):null;
@@ -132,7 +207,9 @@ function discover(g){
       if(g.reconcile){
         const files=m.files.filter(f=>!(f.flags&64));
         if(files.reduce((n,f)=>n+f.size,0)!==d.size)throw problem(3301);
-        for(const f of files)audit.push({name:f.filename,hash:f.sha_content,size:f.size,d});
+        // In self-check takeover mode only the changed depots were verified.
+        // Leave untouched depots to Steam instead of hashing them twice.
+        if(!g.takeover)for(const f of files)audit.push({name:f.filename,hash:f.sha_content,size:f.size,d});
       }
       witnesses.push({d:{...d,target:d.old},targetHash:P.fingerprint(m),
         ownership:m.files.filter(f=>!(f.flags&64)).map(f=>f.filename.toLowerCase())});
@@ -169,7 +246,7 @@ async function invoke(g,args){
 }
 function command(g,d,batch){
   check(Number.isSafeInteger(d.id)&&d.id>0&&g.depots.some(x=>x.id===d.id)&&
-    batch.length>0&&batch.length<=9,'Invalid depot');
+    batch.length>0&&batch.length<=36,'Invalid depot');
   const args=['-ifrunning','-silent','-url','steam://'];
   for(const op of batch){
     check(/^[0-9a-f]{40}$/.test(op.sha),'Invalid chunk');
@@ -191,8 +268,10 @@ async function shutdown(g, gate){
   }
   throw problem(3305);
 }
-// Keep a bounded set of in-flight files. Only remove newly-created, verified
-// results after their private cache copies are durable. Never clear content/.
+// Keep a bounded set of in-flight files. A verified Steam-delivered chunk is
+// used in place as the cache file (no second copy). A freed slot is refilled
+// immediately so Steam's queue stays full (one out, one in) instead of
+// waiting for a whole batch to retire. Never clear content/.
 async function download(g,jobs,step,gate,show,options={}){
   const {send=invoke,authenticate=authenticateBinary,now=Date.now,sleep=delay}=options;
   const dir=path.join(g.steam,'steamapps','content');
@@ -201,23 +280,12 @@ async function download(g,jobs,step,gate,show,options={}){
   let started=false,checked=0;
   for(const j of jobs){
     L.folder(path.join(g.work,String(j.d.id)));
+    j.cachePaths ??= new Map();
     // Stream the cache scan so the first missing block starts the network
     // immediately. Never allocate one outstanding request per manifest chunk.
-    const pending=j.downloads.values(),active=new Map(),writes=new Set();
-    let exhausted=false,writeFailure;
-    async function persist(row,data,st){
-      const {file,op}=row;
-      await E.storeChunk(E.cacheFile(g,j,op),data);
-      if(!row.existing && row.attempts){
-        try{
-          const current=L.plain(file);
-          if(current.ino===st.ino&&current.mtimeMs===st.mtimeMs&&current.size===st.size)
-            fs.unlinkSync(file);
-        }catch{/* A retained Steam copy is harmless. */}
-      }
-      step(op.compressed,j.d,op.file,row.attempts?op.compressed:0);
-    }
-    async function collect(row){
+    const pending=j.downloads.values(),active=new Map();
+    let exhausted=false;
+    function collect(row){
       const {file,op}=row;
       if(!fs.existsSync(file))return false;
       L.plain(dir,true);
@@ -228,13 +296,9 @@ async function download(g,jobs,step,gate,show,options={}){
         data=fs.readFileSync(file);
       }catch(e){if(['EBUSY','EACCES','EPERM','ENOENT'].includes(e.code))return false;throw e;}
       if(data.length!==op.len || L.sha(data)!==op.sha)return false;
-      // Keep the first probe synchronous. Later disk flushes overlap Steam
-      // requests. Backpressure is local to this task and errors drain below.
-      if(!probed)await persist(row,data,st);
-      else {
-        const write=persist(row,data,st).catch(e=>{writeFailure??=e;}).finally(()=>writes.delete(write));
-        writes.add(write);
-      }
+      // The verified Steam-delivered file is the cache now: no second copy.
+      j.cachePaths.set(op.sha,file);
+      step(op.compressed,j.d,op.file,row.attempts?op.compressed:0);
       return true;
     }
     // A client can accept the command and still return no file. Probe each
@@ -243,83 +307,68 @@ async function download(g,jobs,step,gate,show,options={}){
     // parallel Steam processes or issuing a large backlog on a slow route.
     let probed=false,window=18,delivered=0,poll=40;
     const retry=[];
-    try{
-      while(!exhausted||active.size||retry.length){
+    while(!exhausted||active.size||retry.length){
+      await gate();
+      const rows=[...active.values()];
+      let completed=0,stalled=false,slow=false;
+      for(const row of rows){
+        if(collect(row)){
+          if(now()-row.sent>10000)slow=true;
+          active.delete(row.file);probed=true;completed++;
+        }else if(now()-row.sent>45000){
+          if(row.attempts>=3)throw problem(3304);
+          active.delete(row.file);retry.push(row);stalled=true;
+        }
         await gate();
-        if(writes.size>=4)await Promise.race(writes);
-        if(writeFailure)throw writeFailure;
-        const rows=[...active.values()];
-        let completed=0,stalled=false,slow=false;
-        for(let i=0;i<rows.length;){
-          if(writes.size>=4)break;
-          const group=rows.slice(i,i+4-writes.size);
-          i+=group.length;
-          const results=await Promise.allSettled(group.map(collect));
-          for(const [k,result] of results.entries()){
-            const row=group[k];
-            if(result.status==='rejected')throw result.reason;
-            if(result.value){
-              if(now()-row.sent>10000)slow=true;
-              active.delete(row.file);probed=true;completed++;
-            }else if(now()-row.sent>45000){
-              if(row.attempts>=3)throw problem(3304);
-              active.delete(row.file);retry.push(row);stalled=true;
-            }
-          }
-          await gate();
-          if(writeFailure)throw writeFailure;
-        }
-        delivered+=completed;
-        if(stalled || slow){
-          window=9;delivered=0;
-        }else if(delivered>=window && window<36){
-          window+=9;delivered=0;
-        }
-        if(completed||stalled){poll=40;show(active.size);}
-        if((retry.length||!exhausted)&&active.size<=(probed?Math.max(4,window-9):0)){
-          const batch=[],capacity=probed?Math.min(9,window-active.size):1;
-          while((retry.length||!exhausted)&&batch.length<capacity){
-            let row=retry.pop();
-            if(!row){
-              const item=pending.next();
-              if(item.done){exhausted=true;break;}
-              const op=item.value;
-              if(++checked%32===0){await delay(0);await gate();}
-              if(E.cached(g,j,op)){step(op.compressed,j.d,op.file,0);continue;}
-              check(/^[0-9a-f]{40}$/.test(op.sha)&&Number.isSafeInteger(j.d.id),'Invalid chunk');
-              const file=path.join(dir,L.APP+'_'+j.d.id+'_'+op.sha+'.chunk');
-              row={op,file,existing:fs.existsSync(file),attempts:0};
-            }
-            if(fs.existsSync(row.file)){
-              if(writes.size>=4)await Promise.race(writes);
-              if(writeFailure)throw writeFailure;
-              if(await collect(row))continue;
-              if(row.existing)throw problem(3304);
-            }
-            batch.push(row);
-          }
-          if(!batch.length)continue;
-          if(!started){
-            const client=L.client();
-            if(!client.active||client.game)throw problem(3302);
-            await authenticate(g);started=true;
-          }
-          await gate();if(writeFailure)throw writeFailure;
-          stable(g);
-          const disk=fs.statfsSync(path.dirname(dir));
-          check(disk.bavail*disk.bsize>512*1024**2,'Steam 缓存盘空间不足。','ARK-2001');
-          for(const row of batch){row.sent=now();row.attempts++;active.set(row.file,row);}
-          show(active.size);
-          await send(g,command(g,j.d,batch.map(row=>row.op)));
-        }else if(active.size && !completed && writes.size<4){
-          await sleep(poll);
-          poll=Math.min(180,poll+20);
-        }
       }
-    }finally{
-      await Promise.all(writes);
+      delivered+=completed;
+      if(stalled || slow){
+        window=9;delivered=0;
+      }else if(delivered>=window && window<36){
+        window+=9;delivered=0;
+      }
+      if(completed||stalled){poll=40;show(active.size);}
+      // Keep the window full: refill every freed slot immediately instead
+      // of waiting until window-9 slots are left.
+      const target=probed?window:1;
+      if((retry.length||!exhausted)&&active.size<target){
+        const batch=[],capacity=probed?window-active.size:1;
+        while((retry.length||!exhausted)&&batch.length<capacity){
+          let row=retry.pop();
+          if(!row){
+            const item=pending.next();
+            if(item.done){exhausted=true;break;}
+            const op=item.value;
+            if(++checked%32===0){await delay(0);await gate();}
+            if(E.cached(g,j,op)){step(op.compressed,j.d,op.file,0);continue;}
+            check(/^[0-9a-f]{40}$/.test(op.sha)&&Number.isSafeInteger(j.d.id),'Invalid chunk');
+            const file=path.join(dir,L.APP+'_'+j.d.id+'_'+op.sha+'.chunk');
+            row={op,file,existing:fs.existsSync(file),attempts:0};
+          }
+          if(fs.existsSync(row.file)){
+            if(collect(row))continue;
+            if(row.existing)throw problem(3304);
+          }
+          batch.push(row);
+        }
+        if(!batch.length)continue;
+        if(!started){
+          const client=L.client();
+          if(!client.active||client.game)throw problem(3302);
+          await authenticate(g);started=true;
+        }
+        await gate();
+        stable(g);
+        const disk=fs.statfsSync(path.dirname(dir));
+        check(disk.bavail*disk.bsize>512*1024**2,'Steam 缓存盘空间不足。','ARK-2001');
+        for(const row of batch){row.sent=now();row.attempts++;active.set(row.file,row);}
+        show(active.size);
+        await send(g,command(g,j.d,batch.map(row=>row.op)));
+      }else if(active.size && !completed){
+        await sleep(poll);
+        poll=Math.min(180,poll+20);
+      }
     }
-    if(writeFailure)throw writeFailure;
     await gate();
     for(const op of j.downloads.values()){
       if(++checked%64===0){await delay(0);await gate();}
@@ -327,4 +376,4 @@ async function download(g,jobs,step,gate,show,options={}){
     }
   }
 }
-module.exports={problem,verifyUnchanged,targets,discover,stable,snapshot,download,shutdown,command,authenticateBinary};
+module.exports={problem,verifyUnchanged,targets,discover,stable,snapshot,download,shutdown,command,authenticateBinary,auditInstalled,goodChunks};

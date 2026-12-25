@@ -72,6 +72,17 @@ async function rebuild(g,jobs,gate){
 }
 // Durable copies cover live cycle buffers and partially overlapping writes.
 // Cursor records are informational. Recovery always rechecks destination hashes.
+// A journal block is used only after its SHA-1 matches (see read()). A missing
+// or torn block is therefore treated like any other missing block and falls
+// back to the cache or to a fresh download. Do not fsync every block here:
+// waiting for the disk on each ~1 MiB copy cost more than the copy itself.
+// Publish the complete block with a rename; the normal checkpoint still
+// flushes the game files and this rename is cheap.
+function persist(file,data){
+  const temp=file+'.'+crypto.randomUUID()+'.tmp';
+  fs.writeFileSync(temp,data,{flag:'wx'});
+  try{fs.renameSync(temp,file);}catch(e){fs.unlinkSync(temp);throw e;}
+}
 function journal(g,j){
   const dir=pathFor(g,j,'recovery');
   L.folder(dir);
@@ -85,7 +96,7 @@ function journal(g,j){
       if(fs.existsSync(file)){
         if(L.plain(file).size===o.len && L.sha(fs.readFileSync(file))===o.sha)return;
       }
-      L.atomic(file,b);
+      persist(file,b);
     },
     read(o){
       const file=filename(o);

@@ -66,6 +66,15 @@ test('no queue, cache or markers: discover both changed depots, require confirma
   assert.deepEqual(saved.depots.map(d=>d.old),[target,'12']);
   assert(!fs.existsSync(path.join(dir,'downloading')));
 });
+for(const build of ['27347080','27347081'])test('3206 accepts changed public manifests after self-check when build is '+build,async t=>{
+  const {g,s,run,read}=fixture(t);
+  g.build=build;g.target=build;
+  await run('scan');assert.equal(s.phase,'online',s.message);
+  await run('start');assert.equal(s.phase,'review',s.message);
+  await run('confirm-skip');assert.equal(s.phase,'finished',s.message);
+  assert.equal(read(base),'BBB');
+  assert.equal(L.parse(fs.readFileSync(g.file,'utf8')).build,'27347080');
+});
 test('partial old queue is ignored, unchanged DLC untouched and cancellation leaves the original record',async t=>{
   const {dir,g,s,apps,run,read}=fixture(t);
   fs.mkdirSync(path.join(dir,'downloading'));

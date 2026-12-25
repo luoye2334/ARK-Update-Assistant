@@ -77,7 +77,7 @@ The assistant reads public download counts from GitHub. It sends no update resul
 The assistant does not extract Steam client credentials. Windows encrypts optional saved authorization for the current user. Other software running as that user may be able to use it. Forget sign-in deletes the local copy before switching accounts. It does not revoke your Steam session.
 
 This project is still in development, and your experience matters to me. If the assistant helped you, I’d love to hear how your update went. You can also star the project on GitHub.
-Search for QQ group 1137902602 for support and feedback. Use Copy group ID in the assistant. Keep credentials, save files and raw logs private.
+For support and feedback, use GitHub Issues: https://github.com/luoye2334/ARK-Update-Assistant/issues . Keep credentials, save files and raw logs private.
 
 Report a problem opens a draft for a public GitHub issue. Review it before submitting. Never include private data.
 

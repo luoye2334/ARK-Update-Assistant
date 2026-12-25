@@ -438,38 +438,12 @@ function showHistory(h) {
   if (!done && h.bytes>0) button('确认清理',()=>send('cache-clean'));
   else button('知道了',close);
 }
-function bindQQ(line) {
-  const button = line.querySelector('.copyQQ');
-  const number = line.querySelector('strong');
-  let timer;
-  button.onclick = async () => {
-    clearTimeout(timer);
-    try {
-      await navigator.clipboard.writeText(number.textContent);
-      button.textContent = tr('已复制');
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(number);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      button.textContent = tr('请手动复制');
-    }
-    timer = setTimeout(()=>{button.textContent=tr('复制群号');},2500);
-  };
-}
-const groupLine = document.querySelector('#support .qqLine');
-bindQQ(groupLine);
 function feedback(experience = false) {
   const success = actual?.phase === 'finished' && !actual?.diagnostic;
   const sharing = experience || success;
   modal('feedback',sharing?'分享使用体验':'反馈问题');
-  const group = groupLine.cloneNode(true);
-  group.querySelector('.copyQQ').textContent = tr('复制群号');
-  bindQQ(group);
-  $('content').append(group);
-  if (sharing) note('项目还在开发阶段，你的体验对我很重要。欢迎在群里聊聊，或通过 GitHub 留言。');
-  note('请勿在群聊或公开反馈中分享账号、验证码、二维码、路径或原始日志。');
+  if (sharing) note('项目还在开发阶段，你的体验对我很重要。欢迎到 GitHub 仓库留言。');
+  note('请勿在公开反馈中分享账号、验证码、二维码、路径或原始日志。');
   const info = actual?.diagnostic;
   const stage = tr(info?.stage || titles[actual?.phase] || '界面或启动');
   const code = info?.code || tr('无错误码');
@@ -477,7 +451,7 @@ function feedback(experience = false) {
   const count = n=>Number.isSafeInteger(n)?n:'—';
   const summary = sharing ? tr('助手版本')+'  '+version : [
     tr('助手版本')+'  '+version, tr('发生阶段')+'  '+stage, tr('错误代码')+'  '+code,
-    ...(code==='ARK-1109'?['StateFlags  '+count(actual.install?.flags)]:[]),
+    ...(code==='ARK-1109'?[actual.stateInfo?.flags===actual.install?.flags?actual.stateInfo.text:('StateFlags  '+count(actual.install?.flags))]:[]),
     'Windows x64',tr('游戏库数量')+'  '+count(actual.prep?.libraries),
     tr('跳过异常库')+'  '+count(actual.prep?.skipped),
     tr('已安装内容库')+'  '+count(actual.install?.depots?.length),
@@ -489,7 +463,7 @@ function feedback(experience = false) {
   note('将前往公开的 GitHub Issues。下列信息会预填到草稿中，提交前仍可编辑。');
   $('content').append(element('pre', summary, 'summary'));
   if (!sharing) note('请补充复现步骤。不要上传原始日志、路径、账号、密码、验证码、二维码或控制台链接。');
-  const dest = new URL('https://github.com/Sylvanysc/ARK-Update-Assistant/issues/new');
+  const dest = new URL('https://github.com/luoye2334/ARK-Update-Assistant/issues/new');
   dest.searchParams.set('title',sharing
     ? tr(success?'[更新成功]':'[使用体验]')+' v'+version
     : tr('[反馈]') + ' ' + stage + ' · ' + code);
@@ -556,6 +530,7 @@ function showBackup(review) {
     if (!sim && actual.mode!=='legacy') {
       const {install,totals,recovery}=actual;
       if(actual.reconcile)note(tr('Steam 标记缺失，助手将核验所有内容库并补齐可恢复的文件。待补文件数')+' '+actual.reconcile.missing);
+      if(actual.rebuilt)note(tr('已核对本地文件，将重建受损或缺失文件数')+' '+actual.rebuilt.count);
       if(actual.localSource)note('旧版清单取自 Steam 本机缓存，目标清单已在线核对。');
       note([tr(recovery?'继续未完成的更新':actual.mode==='client'?'Steam 客户端下载':'在线规划'),install.build+' → '+install.target].join(' · '));
       note([tr('网络下载')+' '+bytes(totals.download),tr('建议预留空间')+' '+bytes(totals.needed)].join('  ·  '));
@@ -825,7 +800,7 @@ function paint(s) {
   text('title', redirect ? '不支持重定向安装路径' :
     s.paused ? '下载已暂停' : s.recovery && p === 'ready' ? '继续未完成的更新' : titles[p]);
   text('message', s.diagnostic?.code==='ARK-1099'?'无法完成扫描，请重新检测或选择游戏目录。仍然失败时，请在反馈中补充操作步骤。':
-    s.diagnostic?.code==='ARK-1109' ? tr(s.message)+' · StateFlags '+(g?.flags??'—') : s.message);
+    s.diagnostic?.code==='ARK-1109' ? tr(s.message)+' · '+(s.stateInfo?.flags===g?.flags?s.stateInfo.text:'StateFlags '+(g?.flags??'—')) : s.message);
   text('version', g ? tr('版本') + ' ' + tr(g.build) + (g.build !== g.target ? ' → ' + tr(g.target) : '') : '版本未知');
   text(
     'steam',
@@ -888,6 +863,9 @@ function paint(s) {
     bind('alt','',null);
   } else if (p === 'online') {
     bind('main', '登录并检查更新', authorize);
+    bind('alt', '重新检测', () => send('scan'));
+  } else if (p === 'blocked' && s.rebuild && !s.busy) {
+    bind('main', '重建受损文件', () => send('rebuild-damaged'));
     bind('alt', '重新检测', () => send('scan'));
   } else if (p === 'ready') {
     if(s.mode==='client')bind('main',s.recovery?'恢复更新':'准备更新',()=>send('start'));

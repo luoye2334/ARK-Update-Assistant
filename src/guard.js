@@ -90,8 +90,8 @@ async function guardPaths(names, base) {
       if (ok) resolve();
       else reject(Error(failure));
     };
-    child.stdin.write(head);
-    if (body) child.stdin.write(body);
+    // One write for the 16-byte header and its data instead of two pipe writes.
+    child.stdin.write(body ? Buffer.concat([head, body], head.length + body.length) : head);
   });
   function header(id, pos, len) {
     const b = Buffer.alloc(16);

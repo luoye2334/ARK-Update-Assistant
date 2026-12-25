@@ -7,21 +7,35 @@ const E = require('./engine');
 const net = require('./connection');
 const {publicPlan} = require('./manifest-check');
 
-function eligible(g, steamRunning=false, inspectLocked=false) {
+// A blocked-but-quiescent Steam state may be taken over after the assistant
+// verifies the installed files itself. Nothing here proves that verification:
+// the controller must run desktop.auditInstalled() first and only then pass
+// takeover=true. This predicate only widens the bits that local checking may
+// resolve; an active transfer or another Steam operation still must finish.
+function takeoverEligible(g, resuming=false) {
+  const flags=g?.flags;
+  if(!Number.isSafeInteger(flags) || flags<=0 || flags>0xffffffff)return false;
+  if((g.interrupted && !resuming) || g.emptyTransfer!==true)return false;
+  if(!(flags&4) || flags&(1|8|2048))return false;
+  if(flags & ~(2|4|16|32|64|128|512|1024))return false;
+  return !!(flags&(16|32|128|512|1024));
+}
+function eligible(g, steamRunning=false, inspectLocked=false, takeover=false, resuming=false) {
   check(g.branch === 'public', '在线规划仅支持 Steam 公开分支。','ARK-1105');
   const flags=g.flags;
+  const selfCheck=takeover===true && takeoverEligible(g,resuming);
   check(Number.isSafeInteger(flags) && flags>0 && flags<=0xffffffff && (flags&4) &&
-    (!(flags & (1|8|128|2048)) || (flags===678 && g.interrupted && g.emptyTransfer)),
+    (!(flags & (1|8|128|2048)) || (flags===678 && g.interrupted && g.emptyTransfer) || selfCheck),
     'Steam 未确认游戏安装完整，请在客户端检查安装或验证文件。','ARK-1109');
   // The same lock bit appears during startup and when Steam needs to repair files.
   // Do not treat a paused repair as an untouched, paused update.
   const inspect=inspectLocked && !steamRunning && (flags===54 || flags===566) && g.emptyTransfer===true;
-  if (!inspect && (flags & 48) === 48) check(false, flags&512
+  if (!inspect && !selfCheck && (flags & 48) === 48) check(false, flags&512
     ? 'Steam 已暂停任务，仍标记文件缺失并锁定安装。请先腾出空间，在 Steam 验证游戏文件。'
     : 'Steam 标记文件缺失并锁定安装。请先检查磁盘空间，在 Steam 验证游戏文件。','ARK-1109');
   if((flags===1044 || flags===1046 || flags===1558) && g.stagedBytes>0)
     check(false,'Steam 已暂存部分游戏数据。请先腾出空间，让 Steam 完成当前任务。仅暂停不能解除锁定，请勿手动删除暂存文件。','ARK-1109');
-  if(flags===1044 || flags===1046) check(false,
+  if((flags===1044 || flags===1046) && !selfCheck) check(false,
     'Steam 已启动更新并锁定安装。请在下载页暂停 ARK，等待磁盘处理结束后重新检测。','ARK-1109');
   // 1556 lacks the UpdateRequired bit. Never infer an untouched transfer
   // from absent counters. The online plan still needs a fresh public target.
@@ -30,7 +44,7 @@ function eligible(g, steamRunning=false, inspectLocked=false) {
     check(flags!==1556 || g.emptyTransfer===true,
       '无法确认 Steam 尚未下载或暂存数据。请在 Steam 下载页检查进度，已有进度时请由 Steam 完成更新。','ARK-1109');
   } else {
-    check(inspect || !(flags&16),'Steam 标记游戏数据已锁定，请在客户端检查安装状态。','ARK-1109');
+    check(inspect || selfCheck || !(flags&16),'Steam 标记游戏数据已锁定，请在客户端检查安装状态。','ARK-1109');
   }
   check(!(flags & (131072|262144|2097152|4194304)) &&
     (!(flags & (524288|1048576)) || (flags&512)),
@@ -87,7 +101,10 @@ async function discover(client, installation, gate, progress) {
       '上次计划与当前版本不一致，请用 Steam 修复','ARK-2002');
     return {g, current:true, syncRecord:build!==g.build};
   }
-  check(BigInt(build)>BigInt(g.build) && changed.length>0,
+  // A changed public manifest is actionable even when buildid did not
+  // increase (for example an inconsistent/rolled-back Steam version record).
+  // The old files are still verified before anything is written.
+  check(changed.length>0,
     '公开版本与已安装清单不一致，无法安全生成计划。请使用 Steam 验证游戏。','ARK-3206');
   progress(g,changed);
   const jobs=[], witnesses=[];
@@ -122,4 +139,4 @@ async function discover(client, installation, gate, progress) {
     '公开版本与已安装清单不一致，无法安全生成计划。请使用 Steam 验证游戏。','ARK-3206');
   return {g, plan:{jobs,witnesses,totals}};
 }
-module.exports={eligible,discover};
+module.exports={eligible,takeoverEligible,discover};
